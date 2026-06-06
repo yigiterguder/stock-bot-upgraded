@@ -1,6 +1,6 @@
 # Analytics summary (Stage 3B diagnostics)
 
-- generated_at_utc: 2026-06-06T04:19:11+00:00
+- generated_at_utc: 2026-06-06T04:44:30+00:00
 - source_closed_csv: closed_trades.csv
 - canonical_since: 2026-04-28T00:00:00+00:00
 - canonical_since_reason: Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics.

@@ -26,98 +26,37 @@ import datetime
 import live_gates  # pure, broker-free gate + trading-mode engine (config-driven)
 import signal_status as signal_status_mod  # pure final-decision classifier for latest_signal
 
-# ---- strategy_config.json loader -----------------------------------------
-# All NEW behavior (post-v1) reads through _cfg(). When strategy_config.json
-# is absent or missing a key, _cfg() returns the supplied default - which is
-# always the pre-config-loader value, so the bot's behavior is identical to
-# before the file existed. Existing constants (RISK_PER_TRADE, etc.) are
-# left untouched intentionally; migrate them over time per README_self_improve.md.
-def _load_strategy_config(path="strategy_config.json"):
-    """Load strategy_config.json. Live trading must never crash on a bad
-    config: every failure mode degrades to built-in defaults with a clear
-    log line that distinguishes:
-      - file not present
-      - JSON malformed
-      - file unreadable (permissions, IO)
-      - root not an object
-      - any other unexpected failure
-    """
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        print(f"[CFG] {path} not found - using built-in defaults")
-        return {}
-    except json.JSONDecodeError as e:
-        print(
-            f"[CFG WARN] {path} malformed JSON at line {e.lineno} "
-            f"col {e.colno}: {e.msg} - using built-in defaults"
-        )
-        return {}
-    except (OSError, UnicodeDecodeError) as e:
-        print(
-            f"[CFG WARN] {path} unreadable ({type(e).__name__}:{e}) "
-            f"- using built-in defaults"
-        )
-        return {}
-    except Exception as e:
-        print(
-            f"[CFG WARN] {path} load failed ({type(e).__name__}:{e}) "
-            f"- using built-in defaults"
-        )
-        return {}
+# ---- config seam (Stage 0 extraction) ------------------------------------
+# strategy_config.json loading, the _cfg accessor, the parsed _CFG dict, and
+# every config-derived constant now live in bot_config.py so other modules can
+# import configuration WITHOUT importing this trading bot (avoids circular
+# imports). They are re-exported here unchanged, so all existing internal
+# references and the external importers keep working exactly as before.
+from bot_config import (  # noqa: E402  (re-export; keep names on this module)
+    _load_strategy_config, _cfg, _CFG,
+    STRATEGY_VERSION,
+    GO_LIVE, TRADING_MODE, _MODE_WARNINGS,
+    MIN_TRADES_BEFORE_LIVE, MIN_EXPECTANCY_R_BEFORE_LIVE, MAX_BACKTEST_DD_BEFORE_LIVE,
+    MAX_TOTAL_RISK, MAX_DAILY_DRAWDOWN_PCT, LIVE_RISK_MULTIPLIER,
+    RISK_PER_TRADE, MAX_POSITION_PCT, MAX_TOTAL_EXPOSURE_PCT, MIN_STOP_PCT,
+    ATR_PERIOD, STOP_LOSS_ATR_MULT, TAKE_PROFIT_ATR_MULT,
+    SLIPPAGE_PCT, MIN_SLIPPAGE, MAX_ENTRY_DRIFT_PCT, MAX_ENTRY_DRIFT_ATR,
+    MAX_PENDING_AGE_HOURS, B_TIER_SIZE_MULT, B_TIER_TRADE_ENABLED,
+    USE_EMA_SLOPE_FILTER, EMA_SLOPE_LOOKBACK, USE_EMA_RETEST_FILTER,
+    RSI_BUY_LOW, RSI_BUY_HIGH, RSI_SELL_LOW, RSI_SELL_HIGH,
+    EARLY_EXIT_RSI_BUY, EARLY_EXIT_RSI_SELL,
+)
 
-    if not isinstance(data, dict):
-        print(
-            f"[CFG WARN] {path} root is {type(data).__name__}, expected object "
-            f"- using built-in defaults"
-        )
-        return {}
-    return data
-
-
-_CFG = _load_strategy_config()
-
-
-def _cfg(section, key, default):
-    sec = _CFG.get(section)
-    if not isinstance(sec, dict):
-        return default
-    val = sec.get(key, default)
-    return val if val is not None else default
-
-
-MAX_TOTAL_RISK = _cfg("risk", "max_total_risk", 0.03)
+# Operational flags that are NOT config-derived (plain literals) stay here.
 BLOCK_NEW_ENTRIES_WHEN_DIRTY = False
 FORCE_CLEANUP_FLATTEN = False
 USE_MARKET_HOURS_FILTER = True
 EMERGENCY_STOP = False
 DEBUG_CANDLES = False
 
-# ATR period (config-SSOT). Defined early because the first ATR call site
-# (recover_unprotected_position) precedes the STRATEGY PARAMETERS block.
-ATR_PERIOD = int(_cfg("atr", "atr_period", 14))
-
-# ---- live safety gates ----
-# All read from strategy_config.json -> live_gates{} so the config file is the
-# single source of truth. Defaults preserve the historical built-in values so
-# behavior is unchanged when a key is absent. go_live stays False unless the
-# config explicitly sets it True (and even then the readiness gate must pass).
-GO_LIVE = bool(_cfg("live_gates", "go_live", False))
-
-# Trading mode (paper | shadow_live | micro_live | live). Read from the top
-# level "mode" key in strategy_config.json. An unknown/missing value degrades
-# to "paper" (no real orders) via live_gates.parse_mode — fail closed.
-TRADING_MODE, _MODE_WARNINGS = live_gates.parse_mode(_CFG.get("mode", "paper"))
+# Surface any trading-mode parse warnings at bot startup (unchanged behavior).
 for _w in _MODE_WARNINGS:
     print(f"[MODE WARN] {_w}")
-
-MIN_TRADES_BEFORE_LIVE = _cfg("live_gates", "min_trades_before_live", 50)
-MIN_EXPECTANCY_R_BEFORE_LIVE = _cfg("live_gates", "min_expectancy_r_before_live", 0.05)
-MAX_BACKTEST_DD_BEFORE_LIVE = _cfg("live_gates", "max_backtest_dd_before_live", 8.0)
-
-MAX_DAILY_DRAWDOWN_PCT = _cfg("risk", "max_daily_drawdown_pct", 0.03)   # gün içinde bu kadar düşerse trade yok
-LIVE_RISK_MULTIPLIER = _cfg("risk", "live_risk_multiplier", 0.25)       # live ilk aşama risk çarpanı
 
 # Stats file the analyzer writes so the runtime can gate live ENTRIES on
 # the same numbers the operator validated. Schema: a JSON object with at
@@ -528,7 +467,7 @@ def plot_backtest_trades(symbol, candles, ema50s, ema200s, trades,
 
         plt.show()
 
-STRATEGY_VERSION = "STOCK_1H_V1"
+# STRATEGY_VERSION is imported from bot_config (config seam).
 PAPER_TRADE_STATE_FILE = "paper_trade_state_stock_1h.json"
 
 # ================ ALPACA EXECUTION ================
@@ -2768,45 +2707,18 @@ def log_data(symbol, cache, api_called, **extra):
     print(f"[DATA] {' '.join(parts)}")
 
 # ================ STRATEGY PARAMETERS ================
-# Stock execution buffer (replaces FX HALF_SPREAD).
-# config-SSOT: strategy_config.json -> execution{}
-SLIPPAGE_PCT = _cfg("execution", "slippage_pct", 0.0005)
-MIN_SLIPPAGE = _cfg("execution", "min_slippage", 0.01)
-
-# Entry drift filters (gap protection)
-MAX_ENTRY_DRIFT_PCT = _cfg("execution", "max_entry_drift_pct", 0.01)
-MAX_ENTRY_DRIFT_ATR = _cfg("execution", "max_entry_drift_atr", 0.75)
-# Pending order max age protection
-MAX_PENDING_AGE_HOURS = _cfg("execution", "max_pending_age_hours", 6)
+# Config-derived strategy parameters (SLIPPAGE_PCT, MIN_SLIPPAGE,
+# MAX_ENTRY_DRIFT_PCT, MAX_ENTRY_DRIFT_ATR, MAX_PENDING_AGE_HOURS,
+# STOP_LOSS_ATR_MULT, TAKE_PROFIT_ATR_MULT, B_TIER_SIZE_MULT,
+# B_TIER_TRADE_ENABLED, RISK_PER_TRADE, RSI/EMA filters, position/exposure caps)
+# are imported from bot_config at the top of this module (config seam). Only
+# non-config operational constants remain defined inline below.
 
 def get_execution_buffer(price):
     """Price-dependent slippage buffer for stock fills."""
     return max(MIN_SLIPPAGE, price * SLIPPAGE_PCT)
 
 
-# ATR-based risk (config-SSOT: strategy_config.json -> atr{}).
-# tp_atr_mult is authoritative in config (2.0). The prior code literal here was
-# also 2.0; config v1 carried a stale 3.0 that was never actually used. The
-# config is now the single source of truth and is pinned to 2.0 so behavior is
-# unchanged. To change the TP target, edit strategy_config.json, not this line.
-STOP_LOSS_ATR_MULT = _cfg("atr", "sl_atr_mult", 1.5)
-TAKE_PROFIT_ATR_MULT = _cfg("atr", "tp_atr_mult", 2.0)
-
-# Size multiplier when a trade is taken only on the loose "B-tier" fallback
-# entry (A-tier strict stack failed). Lowered to 0.25 for paper testing of
-# the relaxed B-tier (post legacy_extras toggle); flip via
-# strategy_config.json -> execution.b_tier_size_mult or
-# execution.tier_size_mult_b.
-B_TIER_SIZE_MULT = _cfg(
-    "execution",
-    "b_tier_size_mult",
-    _cfg("execution", "tier_size_mult_b", 0.25),
-)
-# When False, B-tier signals are still evaluated, logged and diagnosed,
-# but they will NOT be queued into pending_orders and NOT submitted to
-# Alpaca. Lets us keep collecting B-tier observation data without taking
-# more B-tier losses while the tier is under-performing.
-B_TIER_TRADE_ENABLED = bool(_cfg("execution", "b_tier_trade_enabled", False))
 COOLDOWN_CANDLES = 20
 
 # Outcome-aware cooldown (overrides COOLDOWN_CANDLES when enabled).
@@ -2819,7 +2731,7 @@ COOLDOWN_BARS_AFTER_LOSS = 30
 # fetched (network error, missing credentials). For live runs, Alpaca equity is
 # the source of truth — see main() / fill_pending_paper_order().
 ACCOUNT_BALANCE = 10000.0
-RISK_PER_TRADE = _cfg("risk", "risk_per_trade", 0.005)
+# RISK_PER_TRADE imported from bot_config (config seam).
 
 # Trend-strength filter: |EMA50 - EMA200| must be >= this * ATR.
 TREND_MIN_ATR_MULT = 0.15
@@ -2834,12 +2746,8 @@ MAX_DISTANCE_PCT_FROM_EMA50 = 0.015
 # Late-entry zone (informational only).
 LATE_ZONE_ATR_MULT = 1.5
 
-# EMA50 slope quality filter (config-SSOT: strategy_config.json -> filters{}).
-USE_EMA_SLOPE_FILTER = bool(_cfg("filters", "use_ema_slope_filter", True))
-EMA_SLOPE_LOOKBACK = int(_cfg("filters", "ema_slope_lookback", 3))
-
-# EMA retest filter.
-USE_EMA_RETEST_FILTER = bool(_cfg("filters", "use_ema_retest_filter", False))
+# EMA slope/retest filters (USE_EMA_SLOPE_FILTER, EMA_SLOPE_LOOKBACK,
+# USE_EMA_RETEST_FILTER) imported from bot_config (config seam).
 
 # ATR regime filter: current ATR within [min, max] * SMA(ATR, N).
 USE_ATR_REGIME_FILTER = False
@@ -2876,15 +2784,8 @@ USE_PARTIAL_AT_1_5R = False
 BE_SPREAD_BUFFER_MULT = 1.0
 PARTIAL_CLOSE_FRACTION = 0.5
 
-# RSI continuation bands (config-SSOT: strategy_config.json -> filters{}).
-RSI_BUY_LOW  = _cfg("filters", "rsi_buy_low", 30.0)
-RSI_BUY_HIGH = _cfg("filters", "rsi_buy_high", 75.0)
-RSI_SELL_LOW  = _cfg("filters", "rsi_sell_low", 25.0)
-RSI_SELL_HIGH = _cfg("filters", "rsi_sell_high", 70.0)
-
-# Early-exit thresholds.
-EARLY_EXIT_RSI_BUY  = _cfg("filters", "early_exit_rsi_buy", -1)
-EARLY_EXIT_RSI_SELL = _cfg("filters", "early_exit_rsi_sell", 999)
+# RSI continuation bands (RSI_BUY_LOW/HIGH, RSI_SELL_LOW/HIGH) and early-exit
+# thresholds (EARLY_EXIT_RSI_BUY/SELL) imported from bot_config (config seam).
 
 MODE = "LONG_SHORT"   # LONG_ONLY / SHORT_ONLY / LONG_SHORT
 
@@ -3658,10 +3559,8 @@ def is_trend_clean(ema50s, ema200s, atrs, lookback=50):
     return (valid / checked) > 0.6
 
 # ---- live risk / sizing guards ----
-# config-SSOT: strategy_config.json -> risk{}
-MAX_POSITION_PCT = _cfg("risk", "max_position_pct", 0.20)          # tek trade en fazla equity'nin %20'si
-MAX_TOTAL_EXPOSURE_PCT = _cfg("risk", "max_total_exposure_pct", 0.60)  # toplam açık exposure
-MIN_STOP_PCT = _cfg("risk", "min_stop_pct", 0.005)                # minimum stop mesafesi = fiyatın %0.5'i
+# MAX_POSITION_PCT, MAX_TOTAL_EXPOSURE_PCT, MIN_STOP_PCT imported from
+# bot_config (config seam).
 
 
 def calculate_safe_qty(equity, buying_power, entry_price, stop_price,
