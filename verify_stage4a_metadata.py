@@ -85,10 +85,15 @@ def part_b():
 
     tmpdir = tempfile.mkdtemp()
     journal = os.path.join(tmpdir, "execution_journal_test.csv")
-    saved_path, saved_done = bot.EXECUTION_LOG_FILE, bot._JOURNAL_MIGRATION_DONE
+    # The execution-journal writer + its EXECUTION_LOG_FILE / migration-flag
+    # globals live in state/journal.py (decomposition Stage 3). Redirect the
+    # writer by patching that module (the bot re-export is read-only for these
+    # module-globals). bot.append_execution_journal is the same function object.
+    import state.journal as journal_mod
+    saved_path, saved_done = journal_mod.EXECUTION_LOG_FILE, journal_mod._JOURNAL_MIGRATION_DONE
     try:
-        bot.EXECUTION_LOG_FILE = journal
-        bot._JOURNAL_MIGRATION_DONE = False
+        journal_mod.EXECUTION_LOG_FILE = journal
+        journal_mod._JOURNAL_MIGRATION_DONE = False
         kw = bot._metadata_journal_kwargs(meta)
         kw["signal_bar_time"] = meta["signal_bar_time"]
         bot.append_execution_journal(
@@ -105,7 +110,7 @@ def part_b():
               and rows[0]["session_bucket"] == "mid_session",
               "ORDER_SUBMITTED metadata written")
     finally:
-        bot.EXECUTION_LOG_FILE, bot._JOURNAL_MIGRATION_DONE = saved_path, saved_done
+        journal_mod.EXECUTION_LOG_FILE, journal_mod._JOURNAL_MIGRATION_DONE = saved_path, saved_done
 
 
 def part_c():

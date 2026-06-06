@@ -2579,132 +2579,17 @@ def manage_stop_only_take_profit(symbol, position, orders, state=None):
 
 
 # ================ LOGGING / DEBUG ================
-EXECUTION_LOG_FILE = f"execution_journal_{STRATEGY_VERSION.lower()}.csv"
-
-# Authoritative journal schema. Adding a column requires a one-time
-# migration of any existing CSV; see _migrate_execution_journal_if_needed.
-_EXECUTION_JOURNAL_FIELDS = [
-    "timestamp", "strategy_version", "event_type", "symbol",
-    "direction", "status", "qty",
-    "entry", "sl", "tp",
-    "risk_pct", "risk_amount", "notional",
-    "reason", "client_order_id", "alpaca_order_id",
-    # ---- entry-time signal metadata (lets the exporter / analyzer
-    # bucket trades by setup_rank / atr_regime / hour_of_day without
-    # adjacency-pairing PENDING_QUEUED rows) ----
-    "setup_rank", "atr_at_signal", "signal_bar_time",
-    "hour_of_day", "risk_per_share",
-    # ---- safety-recovery diagnostic fields (verified outcome events) ----
-    "position_qty", "active_stop_qty", "active_stop_price",
-    "protection_status_before", "protection_status_after",
-    "recovery_action_taken", "recovery_order_id",
-    "broker_poll_attempts", "reason_detail",
-    # ---- Stage 4A entry-time setup metadata (instrumentation only) ----
-    # Appended at the end so older journals migrate by blank-padding (see
-    # _migrate_execution_journal_if_needed). signal_bar_time already exists
-    # above and is intentionally not duplicated here.
-    "setup_type", "signal_reason", "trend_regime", "price_vs_ema50",
-    "rsi_state", "atr_regime", "session_bucket", "data_source",
-    "signal_bar_close_time",
-]
-
-
-def _migrate_execution_journal_if_needed(path, fields):
-    """Pad an existing CSV with blanks for any new trailing columns.
-
-    No-op if file is missing, header already matches, or header is
-    unrecognized (in which case we leave the file alone rather than
-    risk corrupting it). Live trading never raises from here.
-    """
-    if not os.path.exists(path):
-        return
-    try:
-        with open(path, "r", newline="", encoding="utf-8") as f:
-            reader = csv.reader(f)
-            try:
-                existing_header = next(reader)
-            except StopIteration:
-                return
-            existing_rows = list(reader)
-    except Exception as e:
-        print(
-            f"[JOURNAL MIGRATE WARN] could not read {path} "
-            f"({type(e).__name__}:{e}); leaving as-is"
-        )
-        return
-
-    if existing_header == fields:
-        return
-    if existing_header != fields[: len(existing_header)]:
-        # Unknown header layout - don't rewrite. New rows will still
-        # write with the new schema; analytics may treat the file as
-        # mixed-schema, but the bot keeps running.
-        print(
-            f"[JOURNAL MIGRATE WARN] {path} header does not prefix-match "
-            f"current schema; leaving file as-is. Rotate the file if "
-            f"you want a clean schema."
-        )
-        return
-
-    pad = len(fields) - len(existing_header)
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(fields)
-            for r in existing_rows:
-                w.writerow(r + [""] * pad)
-        os.replace(tmp, path)
-        print(
-            f"[JOURNAL MIGRATE] {path}: padded existing rows with "
-            f"{pad} new columns ({', '.join(fields[len(existing_header):])})"
-        )
-    except Exception as e:
-        print(
-            f"[JOURNAL MIGRATE WARN] failed to rewrite {path} "
-            f"({type(e).__name__}:{e}); leaving as-is"
-        )
-
-
-_JOURNAL_MIGRATION_DONE = False
-
-
-def append_execution_journal(event_type, symbol, **data):
-    global _JOURNAL_MIGRATION_DONE
-    if not _JOURNAL_MIGRATION_DONE:
-        _migrate_execution_journal_if_needed(
-            EXECUTION_LOG_FILE, _EXECUTION_JOURNAL_FIELDS
-        )
-        _JOURNAL_MIGRATION_DONE = True
-
-    file_exists = os.path.exists(EXECUTION_LOG_FILE)
-
-    row = {f: "" for f in _EXECUTION_JOURNAL_FIELDS}
-    row["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    row["strategy_version"] = STRATEGY_VERSION
-    row["event_type"] = event_type
-    row["symbol"] = symbol
-    for k in _EXECUTION_JOURNAL_FIELDS:
-        if k in data and data[k] is not None and data[k] != "":
-            row[k] = data[k]
-
-    try:
-        with open(EXECUTION_LOG_FILE, "a", newline="") as f:
-            writer = csv.DictWriter(
-                f, fieldnames=_EXECUTION_JOURNAL_FIELDS, extrasaction="ignore"
-            )
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
-    except Exception as e:
-        # Logging must never break trading. Surface and continue.
-        print(f"[JOURNAL WARN] write failed ({type(e).__name__}:{e})")
-
-def log_data(symbol, cache, api_called, **extra):
-    parts = [f"symbol={symbol}", f"cache={cache}", f"api_called={api_called}"]
-    for k, v in extra.items():
-        parts.append(f"{k}={v}")
-    print(f"[DATA] {' '.join(parts)}")
+# Execution-journal writer + schema owner extracted to state/journal.py
+# (decomposition Stage 3). _EXECUTION_JOURNAL_FIELDS remains the authoritative
+# schema there. Re-exported here so all 13 internal call sites and external
+# importers keep working unchanged.
+from state.journal import (  # noqa: E402  (re-export; keep names on this module)
+    append_execution_journal,
+    _migrate_execution_journal_if_needed,
+    log_data,
+    _EXECUTION_JOURNAL_FIELDS,
+    EXECUTION_LOG_FILE,
+)
 
 # ================ STRATEGY PARAMETERS ================
 # Config-derived strategy parameters (SLIPPAGE_PCT, MIN_SLIPPAGE,
@@ -4563,15 +4448,22 @@ def fetch_candles(symbol, force_refresh=False, source=None):
 # fallback (_evaluate_b_tier). Anything else is unknown.
 _SETUP_TYPE_BY_RANK = {"A": "trend_pullback", "B": "momentum_continuation"}
 
-# Journal/closed-trades metadata columns carried from signal time. Kept as a
-# named list so the journal writer, exporter join, and analytics stay in sync.
-_SETUP_METADATA_JOURNAL_FIELDS = [
-    "setup_type", "signal_reason", "trend_regime", "price_vs_ema50",
-    "rsi_state", "atr_regime", "session_bucket", "data_source",
-    "signal_bar_time", "signal_bar_close_time",
-]
-
-_BAR_INTERVAL = datetime.timedelta(hours=1)
+# latest_signal / signal-journal writers extracted to state/latest_signal.py
+# (decomposition Stage 2). Re-exported here so all existing call sites and the
+# external importers keep working unchanged. _SETUP_METADATA_JOURNAL_FIELDS and
+# _BAR_INTERVAL moved with their only consumers (_metadata_journal_kwargs /
+# _signal_bar_close_time).
+from state.latest_signal import (  # noqa: E402  (re-export; keep names on this module)
+    save_latest_signal_json,
+    append_signal_journal,
+    save_live_state_json,
+    _read_csv_header,
+    _signal_bar_close_time,
+    _metadata_journal_kwargs,
+    SIGNAL_JOURNAL_FIELDS,
+    _SETUP_METADATA_JOURNAL_FIELDS,
+    _BAR_INTERVAL,
+)
 
 
 def _classify_trend_regime(ema50, ema200):
@@ -4650,20 +4542,7 @@ def _classify_session_bucket(bar_time_iso):
     return "after_hours"
 
 
-def _signal_bar_close_time(bar_time_iso, bar_semantics="start"):
-    # start-labeled 1h bars (yfinance & alpaca default): close = label + 1h.
-    # close-labeled bars: the label already IS the close.
-    try:
-        dt = datetime.datetime.fromisoformat(str(bar_time_iso)) if bar_time_iso else None
-    except (ValueError, TypeError):
-        dt = None
-    if dt is None:
-        return ""
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    if bar_semantics == "close":
-        return dt.isoformat()
-    return (dt + _BAR_INTERVAL).isoformat()
+# _signal_bar_close_time moved to state/latest_signal.py (re-exported above).
 
 
 def compute_setup_metadata(candles, ema50s, ema200s, rsis, atrs, i,
@@ -4708,10 +4587,7 @@ def compute_setup_metadata(candles, ema50s, ema200s, rsis, atrs, i,
     }
 
 
-def _metadata_journal_kwargs(metadata):
-    """Project a setup-metadata dict onto the journal column kwargs."""
-    metadata = metadata or {}
-    return {k: metadata.get(k, "") for k in _SETUP_METADATA_JOURNAL_FIELDS}
+# _metadata_journal_kwargs moved to state/latest_signal.py (re-exported above).
 
 
 # ================ LIVE SIGNAL ================
@@ -4778,180 +4654,9 @@ def check_live_setup(candles, ema50s, ema200s, rsis, atrs, balance=ACCOUNT_BALAN
     }
 
 
-def save_latest_signal_json(symbol, setup, *, signal_status=None,
-                            execution_status=None, block_reason="",
-                            pending_exists=False):
-    """Write latest_signal_<symbol>.json reflecting the REAL final decision.
-
-    `execution_status` is the honest outcome (see signal_status.py). The
-    top-level `status` field mirrors it so existing consumers see the truth,
-    and `signal_status` / `execution_status` / `block_reason` are recorded
-    explicitly (spec item 3).
-
-    Hard guarantee (spec item 2): a QUEUED/SUBMITTED status is NEVER written
-    unless a real pending order backs it (`pending_exists`) or an order was
-    submitted (execution_status==SUBMITTED). If a queued status arrives
-    without that backing it is downgraded to BLOCKED_OTHER so the file can
-    never falsely claim a pending order exists.
-    """
-    filename = f"latest_signal_{symbol}_{STRATEGY_VERSION.lower()}.json"
-    timestamp = datetime.datetime.now().isoformat(timespec="seconds")
-
-    # Shared finalizer (same one signals CSV uses) -> the two artifacts agree
-    # and neither can claim QUEUED without a real backing pending order.
-    eff_status, block_reason = signal_status_mod.finalize_status(
-        execution_status, pending_exists=pending_exists,
-        setup_present=setup is not None, block_reason=block_reason,
-    )
-
-    payload = {
-        "strategy_version": STRATEGY_VERSION,
-        "symbol": symbol,
-        "timestamp": timestamp,
-        "status": eff_status,
-        "signal_status": signal_status if signal_status is not None else ("NO_SETUP" if setup is None else ""),
-        "execution_status": eff_status,
-        "block_reason": block_reason or "",
-    }
-    if setup is not None:
-        payload.update({
-            "direction": setup["direction"],
-            "indicative_entry": round(setup["entry"], 4),
-            "stop_loss": round(setup["sl"], 4),
-            "take_profit": round(setup["tp"], 4),
-            "atr": round(setup["atr"], 4),
-            "rr_ratio": round(setup["rr"], 4),
-            "position_size": round(setup["position_size"], 2),
-            "risk_dollars": round(setup["risk_dollars"], 2),
-            "account_balance": round(setup["balance"], 2),
-            "execution_note": "Fill at NEXT 1h candle open +/- execution buffer",
-            "setup_rank": setup.get("setup_rank", ""),
-        })
-    with open(filename, "w") as f:
-        json.dump(payload, f, indent=2)
-    return filename
-
-
-# Full signals CSV schema (schema owner = this module). New files get every
-# column; pre-existing files keep their own header (history preserved, never
-# rewritten) and only their existing columns are written - the corrected final
-# `status` lands in the column they already have. Mirrors the execution-journal
-# "downstream writers read the file's actual header" convention.
-SIGNAL_JOURNAL_FIELDS = [
-    "timestamp", "symbol", "strategy_version", "status", "direction",
-    "current_price", "ema50", "ema200", "rsi", "atr",
-    "indicative_entry", "stop_loss", "take_profit", "position_size", "setup_rank",
-    # ---- status-consistency columns (this stage) ----
-    "preview_signal_status", "final_execution_status", "block_reason",
-    "pending_exists", "pending_key",
-]
-
-
-def _read_csv_header(path):
-    """Return the column list from an existing CSV's first line, or None."""
-    try:
-        with open(path, "r", newline="", encoding="utf-8") as f:
-            first = f.readline()
-        if not first.strip():
-            return None
-        return next(csv.reader([first]))
-    except (OSError, StopIteration):
-        return None
-
-
-def append_signal_journal(symbol, candles, ema50s, ema200s, rsis, atrs, setup,
-                          *, signal_status=None, execution_status=None,
-                          block_reason="", pending_exists=False, pending_key=""):
-    """Append one row to signals_<symbol>.csv reflecting the REAL final
-    decision. The `status` column now carries the final execution status (not
-    the misleading preview), and the explicit status-consistency columns are
-    written. Uses the SAME finalizer as latest_signal so both artifacts agree;
-    a QUEUED status can never be written without a real backing pending order.
-    """
-    filename = f"signals_{symbol}_{STRATEGY_VERSION.lower()}.csv"
-    header = _read_csv_header(filename) or SIGNAL_JOURNAL_FIELDS
-    file_exists = os.path.exists(filename)
-
-    i = len(candles) - 1
-    current_price = candles[i].get("adjusted_close", candles[i]["close"])
-    ema50, ema200, rsi, atr = ema50s[i], ema200s[i], rsis[i], atrs[i]
-
-    final_status, block_reason = signal_status_mod.finalize_status(
-        execution_status, pending_exists=pending_exists,
-        setup_present=setup is not None, block_reason=block_reason,
-    )
-    preview_signal_status = signal_status if signal_status is not None else (
-        "NO_SETUP" if setup is None else "")
-
-    def fmt(v, prec=4):
-        return f"{v:.{prec}f}" if v is not None else ""
-
-    if setup is None:
-        direction = entry = sl = tp = size = setup_rank = ""
-    else:
-        direction = setup["direction"]
-        entry = f"{setup['entry']:.4f}"
-        sl = f"{setup['sl']:.4f}"
-        tp = f"{setup['tp']:.4f}"
-        size = f"{setup['position_size']:.2f}"
-        setup_rank = setup.get("setup_rank", "")
-
-    row = {
-        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-        "symbol": symbol,
-        "strategy_version": STRATEGY_VERSION,
-        "status": final_status,            # FINAL decision, not the preview
-        "direction": direction,
-        "current_price": fmt(current_price),
-        "ema50": fmt(ema50), "ema200": fmt(ema200),
-        "rsi": fmt(rsi, 2), "atr": fmt(atr),
-        "indicative_entry": entry, "stop_loss": sl, "take_profit": tp,
-        "position_size": size, "setup_rank": setup_rank,
-        "preview_signal_status": preview_signal_status,
-        "final_execution_status": final_status,
-        "block_reason": block_reason or "",
-        "pending_exists": str(bool(pending_exists)).lower(),
-        "pending_key": pending_key or "",
-    }
-
-    with open(filename, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=header, extrasaction="ignore")
-        if not file_exists:
-            writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in header})
-    return filename
-    return filename
-
-
-def save_live_state_json(symbol, candles, ema50s, ema200s, rsis, atrs, signal_status, debug):
-    i = len(candles) - 1
-    ema50 = ema50s[i]
-    ema200 = ema200s[i]
-    trend_bias = None
-    if ema50 is not None and ema200 is not None:
-        if ema50 > ema200:
-            trend_bias = "BUY"
-        elif ema50 < ema200:
-            trend_bias = "SELL"
-        else:
-            trend_bias = "FLAT"
-
-    payload = {
-        "symbol": symbol,
-        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-        "current_price": candles[i].get("adjusted_close", candles[i]["close"]),
-        "ema50": ema50,
-        "ema200": ema200,
-        "rsi": rsis[i],
-        "atr": atrs[i],
-        "trend_bias": trend_bias,
-        "signal_status": signal_status,
-        "debug": debug,
-    }
-    filename = f"live_state_{symbol}_{STRATEGY_VERSION.lower()}.json"
-    with open(filename, "w") as f:
-        json.dump(payload, f, indent=2)
-    return filename
+# save_latest_signal_json, SIGNAL_JOURNAL_FIELDS, _read_csv_header,
+# append_signal_journal, and save_live_state_json moved to
+# state/latest_signal.py (decomposition Stage 2); re-exported above.
 
 
 def save_trades_csv(symbol, trades):

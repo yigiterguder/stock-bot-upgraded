@@ -50,6 +50,6 @@
   "canonical_since": "2026-04-28T00:00:00+00:00",
   "canonical_since_reason": "Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics.",
   "excluded_pre_since_trades": 5,
-  "generated_at_utc": "2026-06-06T04:52:36+00:00",
-  "source_report": "reports\\report_20260606T045236Z.json"
+  "generated_at_utc": "2026-06-06T06:22:18+00:00",
+  "source_report": "reports\\report_20260606T062218Z.json"
 }

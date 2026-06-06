@@ -5,7 +5,7 @@
 - scope: `canonical`   trades: 9   r_eligible: 9
 - expectancy_r: **-0.7356**   profit_factor(R): **0.2542**   win_rate: **11.1%**
 - max_drawdown_pct: **9.94**   max_consecutive_losses: **8**
-- readiness generated_at_utc: `2026-06-06T04:52:36+00:00`
+- readiness generated_at_utc: `2026-06-06T06:22:18+00:00`
 
 ## Failed gates
 
@@ -58,4 +58,4 @@ Diagnosis tag counts:
   - `gave_back_winner`: 1
 
 
-_report generated at 2026-06-06T04:52:37+00:00_
+_report generated at 2026-06-06T06:22:18+00:00_
