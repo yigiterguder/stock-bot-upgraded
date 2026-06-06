@@ -1,0 +1,100 @@
+{
+  "breakdowns": {
+    "by_atr_regime": {
+      "atr_pending": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_direction": {
+      "BUY": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_exit_reason": {
+      "stop_loss": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_hour": {
+      "15": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_setup_rank": {
+      "B": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_symbol": {
+      "AMZN": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "GOOGL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    }
+  },
+  "config": {
+    "min_bucket_trades": 10
+  },
+  "execution_safety": {
+    "by_event_type": {
+      "ORDER_SUBMITTED": 2,
+      "PENDING_QUEUED": 2,
+      "SAFETY_RECOVERY_STILL_UNPROTECTED": 2
+    },
+    "by_reason": {
+      "setup_rank=B": 2
+    },
+    "by_symbol": {
+      "AMZN": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY_STILL_UNPROTECTED": 1
+      },
+      "GOOGL": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY_STILL_UNPROTECTED": 1
+      }
+    },
+    "emergency_flatten_count": 0,
+    "order_blocked_count": 0,
+    "order_submitted_count": 2,
+    "pending_queued_count": 2,
+    "safety_recovery_count": 0,
+    "stop_attach_deferred_count": 0,
+    "stop_attach_failed_count": 0,
+    "stop_attached_count": 0,
+    "stop_attached_partial_or_timeout_count": 0,
+    "terminal_no_fill_count": 0,
+    "total_events": 6
+  },
+  "overall": {
+    "expectancy_r": -0.5527,
+    "gross_loss": 109.46,
+    "gross_win": 0,
+    "loss_count": 2,
+    "max_drawdown": 109.46,
+    "median_r": -0.5527,
+    "net_pnl": -109.46,
+    "profit_factor": 0.0,
+    "stdev_r": 0.0468,
+    "trade_count": 2,
+    "win_count": 0,
+    "win_rate": 0.0
+  },
+  "rejections": {
+    "by_reason": {},
+    "by_status": {},
+    "by_symbol": {},
+    "total": 0
+  }
+}

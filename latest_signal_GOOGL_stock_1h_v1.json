@@ -1,0 +1,17 @@
+{
+  "strategy_version": "STOCK_1H_V1",
+  "symbol": "GOOGL",
+  "timestamp": "2026-06-05T23:35:11",
+  "status": "PENDING_NEXT_OPEN",
+  "direction": "SELL",
+  "indicative_entry": 368.7955,
+  "stop_loss": 373.9504,
+  "take_profit": 361.9224,
+  "atr": 3.4366,
+  "rr_ratio": 1.3333,
+  "position_size": 23,
+  "risk_dollars": 123.45,
+  "account_balance": 98763.86,
+  "execution_note": "Fill at NEXT 1h candle open +/- execution buffer",
+  "setup_rank": "B"
+}

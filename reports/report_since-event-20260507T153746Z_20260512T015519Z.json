@@ -1,0 +1,135 @@
+{
+  "breakdowns": {
+    "by_atr_regime": {
+      "high_vol": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "low_vol": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "no_atr": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      }
+    },
+    "by_direction": {
+      "BUY": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 7
+      },
+      "SELL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_exit_reason": {
+      "manual_flatten": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "stop_loss": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "take_profit": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 4
+      }
+    },
+    "by_hour": {
+      "13": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "15": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "16": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "18": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "19": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_setup_rank": {
+      "?": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      },
+      "A": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "B": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_symbol": {
+      "AAPL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "AMZN": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "GOOGL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "NVDA": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    }
+  },
+  "config": {
+    "min_bucket_trades": 10
+  },
+  "execution_safety": {
+    "by_event_type": {},
+    "by_reason": {},
+    "by_symbol": {},
+    "emergency_flatten_count": 0,
+    "order_blocked_count": 0,
+    "order_submitted_count": 0,
+    "pending_queued_count": 0,
+    "safety_recovery_count": 0,
+    "stop_attach_deferred_count": 0,
+    "stop_attach_failed_count": 0,
+    "stop_attached_count": 0,
+    "stop_attached_partial_or_timeout_count": 0,
+    "terminal_no_fill_count": 0,
+    "total_events": 0
+  },
+  "overall": {
+    "expectancy_r": 0.3119,
+    "gross_loss": 248.42,
+    "gross_win": 1571.84,
+    "loss_count": 4,
+    "max_drawdown": 138.96,
+    "median_r": 0.0597,
+    "net_pnl": 1323.42,
+    "profit_factor": 6.3273,
+    "stdev_r": 1.1426,
+    "trade_count": 8,
+    "win_count": 4,
+    "win_rate": 0.5
+  },
+  "rejections": {
+    "by_reason": {},
+    "by_status": {},
+    "by_symbol": {},
+    "total": 0
+  }
+}

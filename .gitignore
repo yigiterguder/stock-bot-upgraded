@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# IDE / local tooling
+.vscode/
+.claude/
+
+# Secrets
+.env
+*.env
+
+# Logs / temp
+logs/
+*.log
+.DS_Store
+
+# Runtime account/state files - sensitive / local
+paper_trade_state_stock.json
+paper_trade_state_stock_1h.json
+live_state_*.json
+
+# Large/cache files
+cache_stock*.json
+aapl_output.txt

@@ -1,0 +1,216 @@
+{
+  "b_tier": {
+    "blocked_disabled_count": 41,
+    "executed_count": 6,
+    "expectancy_r": -0.943,
+    "loss_count": 6,
+    "net_pnl": -449.25,
+    "signal_count": 54,
+    "win_count": 0,
+    "win_rate": 0.0
+  },
+  "breakdowns": {
+    "by_atr_regime": {
+      "high_vol": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "low_vol": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "mid_vol": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "no_atr": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      }
+    },
+    "by_direction": {
+      "BUY": {
+        "expectancy_r": -0.2154,
+        "gross_loss": 578.27,
+        "gross_win": 1571.84,
+        "loss_count": 7,
+        "max_drawdown": 449.25,
+        "median_r": -0.5995,
+        "net_pnl": 993.57,
+        "profit_factor": 2.7182,
+        "stdev_r": 1.1497,
+        "trade_count": 11,
+        "win_count": 4,
+        "win_rate": 0.3636
+      },
+      "SELL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_exit_reason": {
+      "manual_flatten": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "stop_loss": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 7
+      },
+      "take_profit": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 4
+      }
+    },
+    "by_hour": {
+      "13": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "15": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "16": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "18": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "19": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    },
+    "by_setup_rank": {
+      "?": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      },
+      "A": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "B": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 6
+      }
+    },
+    "by_symbol": {
+      "AAPL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "AMZN": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 4
+      },
+      "GOOGL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 4
+      },
+      "NVDA": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    }
+  },
+  "config": {
+    "min_bucket_trades": 10
+  },
+  "execution_safety": {
+    "by_event_type": {
+      "BRACKET_EXIT_RECONCILED": 4,
+      "ORDER_BLOCKED": 41,
+      "ORDER_SUBMITTED": 11,
+      "PENDING_QUEUED": 15,
+      "SAFETY_RECOVERY": 10,
+      "SAFETY_RECOVERY_STILL_UNPROTECTED": 2,
+      "STOP_ATTACHED": 1,
+      "TP_HIT_MARKET_CLOSED": 1
+    },
+    "by_reason": {
+      "b_tier_trade_disabled": 41,
+      "setup_rank=A": 2,
+      "setup_rank=B": 13,
+      "stop_loss": 4,
+      "tp_hit_market_closed_stop_kept": 1,
+      "underprotected_position": 1,
+      "unprotected_position": 9
+    },
+    "by_symbol": {
+      "AAPL": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY": 7
+      },
+      "AMZN": {
+        "BRACKET_EXIT_RECONCILED": 2,
+        "ORDER_BLOCKED": 37,
+        "ORDER_SUBMITTED": 4,
+        "PENDING_QUEUED": 4,
+        "SAFETY_RECOVERY": 1,
+        "SAFETY_RECOVERY_STILL_UNPROTECTED": 1,
+        "STOP_ATTACHED": 1,
+        "TP_HIT_MARKET_CLOSED": 1
+      },
+      "GOOGL": {
+        "BRACKET_EXIT_RECONCILED": 2,
+        "ORDER_BLOCKED": 4,
+        "ORDER_SUBMITTED": 4,
+        "PENDING_QUEUED": 7,
+        "SAFETY_RECOVERY_STILL_UNPROTECTED": 1
+      },
+      "META": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 2,
+        "SAFETY_RECOVERY": 1
+      },
+      "MSFT": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY": 1
+      }
+    },
+    "emergency_flatten_count": 0,
+    "order_blocked_count": 41,
+    "order_submitted_count": 11,
+    "pending_queued_count": 15,
+    "safety_recovery_count": 10,
+    "stop_attach_deferred_count": 0,
+    "stop_attach_failed_count": 0,
+    "stop_attached_count": 1,
+    "stop_attached_partial_or_timeout_count": 0,
+    "terminal_no_fill_count": 0,
+    "total_events": 85
+  },
+  "overall": {
+    "expectancy_r": -0.2154,
+    "gross_loss": 588.21,
+    "gross_win": 1571.84,
+    "loss_count": 8,
+    "max_drawdown": 449.25,
+    "median_r": -0.5995,
+    "net_pnl": 983.63,
+    "profit_factor": 2.6722,
+    "stdev_r": 1.1497,
+    "trade_count": 12,
+    "win_count": 4,
+    "win_rate": 0.3333
+  },
+  "rejections": {
+    "by_reason": {
+      "b_tier_trade_disabled": 41
+    },
+    "by_status": {
+      "rejected_b_tier_disabled": 41
+    },
+    "by_symbol": {
+      "AMZN": 37,
+      "GOOGL": 4
+    },
+    "total": 41
+  }
+}

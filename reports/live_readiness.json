@@ -1,0 +1,55 @@
+{
+  "trades": 9,
+  "r_eligible_trades": 9,
+  "expectancy_r": -0.735603,
+  "max_drawdown_pct": 9.936912,
+  "profit_factor": 0.254163,
+  "win_rate": 0.111111,
+  "max_consecutive_losses": 8,
+  "per_symbol": {
+    "AMZN": {
+      "trades": 4,
+      "r_eligible_trades": 4,
+      "expectancy_r": -0.100237,
+      "profit_factor": 0.849099,
+      "win_rate": 0.25,
+      "max_drawdown_pct": 2.17442,
+      "max_consecutive_losses": 3
+    },
+    "GOOGL": {
+      "trades": 5,
+      "r_eligible_trades": 5,
+      "expectancy_r": -1.243895,
+      "profit_factor": 0.0,
+      "win_rate": 0.0,
+      "max_drawdown_pct": 8.6806,
+      "max_consecutive_losses": 5
+    }
+  },
+  "per_rank": {
+    "A": {
+      "trades": 3,
+      "r_eligible_trades": 3,
+      "expectancy_r": -0.320759,
+      "profit_factor": 0.701004,
+      "win_rate": 0.333333,
+      "max_drawdown_pct": 5.919564,
+      "max_consecutive_losses": 2
+    },
+    "B": {
+      "trades": 6,
+      "r_eligible_trades": 6,
+      "expectancy_r": -0.943024,
+      "profit_factor": 0.0,
+      "win_rate": 0.0,
+      "max_drawdown_pct": 4.4925,
+      "max_consecutive_losses": 6
+    }
+  },
+  "scope": "canonical",
+  "canonical_since": "2026-04-28T00:00:00+00:00",
+  "canonical_since_reason": "Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics.",
+  "excluded_pre_since_trades": 5,
+  "generated_at_utc": "2026-06-06T03:45:53+00:00",
+  "source_report": "reports\\report_20260606T034553Z.json"
+}

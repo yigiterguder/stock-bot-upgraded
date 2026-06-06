@@ -1,0 +1,4 @@
+symbol,direction,signal_date,entry_date,exit_date,entry_price,exit_price,sl_price,tp_price,atr_at_entry,position_size,risk_dollars,pnl_dollars,pnl_pct,r_multiple,duration_candles,balance_before,balance_after,result,setup_rank
+MSFT,BUY,2024-11-26,2024-11-27,2024-12-05,425.3225,442.8729,415.6288,443.0944,8.0781,10.32,100.00,181.05,1.8105,1.8105,5,10000.00,10181.05,TP,A
+MSFT,BUY,2025-01-22,2025-01-23,2025-01-27,442.2210,431.3225,431.5383,461.8060,8.9023,4.77,50.91,-51.93,-0.5101,-1.0202,2,10181.05,10129.11,SL,B
+MSFT,BUY,2025-09-12,2025-09-15,2025-10-06,509.0444,526.2469,499.5176,526.5101,7.9390,10.63,101.29,182.90,1.8057,1.8057,15,10129.11,10312.02,TP,A

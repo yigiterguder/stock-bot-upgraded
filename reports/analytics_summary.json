@@ -1,0 +1,650 @@
+{
+  "canonical_since": "2026-04-28T00:00:00+00:00",
+  "canonical_since_reason": "Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics.",
+  "canonical_window": {
+    "by_direction": {
+      "BUY": {
+        "avg_loss_r": -1.1096,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.7356,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 9.9369,
+        "profit_factor": 0.2542,
+        "r_eligible_trades": 9,
+        "total_r": -6.6204,
+        "trades": 9,
+        "win_rate": 0.1111
+      }
+    },
+    "by_exit_reason": {
+      "stop_loss": {
+        "avg_loss_r": -1.1096,
+        "avg_win_r": 0.0,
+        "expectancy_r": -1.1096,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 11.1122,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 8,
+        "total_r": -8.8765,
+        "trades": 8,
+        "win_rate": 0.0
+      },
+      "take_profit": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 2.2561,
+        "expectancy_r": 2.2561,
+        "largest_loss_r": 2.2561,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 0.0,
+        "profit_factor": "inf",
+        "r_eligible_trades": 1,
+        "total_r": 2.2561,
+        "trades": 1,
+        "win_rate": 1.0
+      }
+    },
+    "by_hour_utc": {
+      "15": {
+        "avg_loss_r": -0.7593,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.7593,
+        "largest_loss_r": -1.1724,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 3.5508,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 3,
+        "total_r": -2.2778,
+        "trades": 3,
+        "win_rate": 0.0
+      },
+      "16": {
+        "avg_loss_r": -1.2476,
+        "avg_win_r": 0.0,
+        "expectancy_r": -1.2476,
+        "largest_loss_r": -1.2574,
+        "largest_win_r": -1.2379,
+        "max_drawdown_pct": 1.5879,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 2,
+        "total_r": -2.4952,
+        "trades": 2,
+        "win_rate": 0.0
+      },
+      "18": {
+        "avg_loss_r": -1.5523,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.2828,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 4.2463,
+        "profit_factor": 0.7267,
+        "r_eligible_trades": 3,
+        "total_r": -0.8485,
+        "trades": 3,
+        "win_rate": 0.3333
+      },
+      "19": {
+        "avg_loss_r": -0.9989,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.9989,
+        "largest_loss_r": -0.9989,
+        "largest_win_r": -0.9989,
+        "max_drawdown_pct": 1.225,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 1,
+        "total_r": -0.9989,
+        "trades": 1,
+        "win_rate": 0.0
+      }
+    },
+    "by_session": {
+      "close": {
+        "avg_loss_r": -0.9989,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.9989,
+        "largest_loss_r": -0.9989,
+        "largest_win_r": -0.9989,
+        "max_drawdown_pct": 1.225,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 1,
+        "total_r": -0.9989,
+        "trades": 1,
+        "win_rate": 0.0
+      },
+      "mid_session": {
+        "avg_loss_r": -1.1254,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.7027,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 8.8415,
+        "profit_factor": 0.2864,
+        "r_eligible_trades": 8,
+        "total_r": -5.6216,
+        "trades": 8,
+        "win_rate": 0.125
+      }
+    },
+    "by_setup_rank": {
+      "A": {
+        "avg_loss_r": -1.6092,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.3208,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 5.9196,
+        "profit_factor": 0.701,
+        "r_eligible_trades": 3,
+        "total_r": -0.9623,
+        "trades": 3,
+        "win_rate": 0.3333
+      },
+      "B": {
+        "avg_loss_r": -0.943,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.943,
+        "largest_loss_r": -1.2574,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 4.4925,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 6,
+        "total_r": -5.6581,
+        "trades": 6,
+        "win_rate": 0.0
+      }
+    },
+    "by_symbol": {
+      "AMZN": {
+        "avg_loss_r": -0.8857,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.1002,
+        "largest_loss_r": -1.0586,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 2.1744,
+        "profit_factor": 0.8491,
+        "r_eligible_trades": 4,
+        "total_r": -0.4009,
+        "trades": 4,
+        "win_rate": 0.25
+      },
+      "GOOGL": {
+        "avg_loss_r": -1.2439,
+        "avg_win_r": 0.0,
+        "expectancy_r": -1.2439,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 8.6806,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 5,
+        "total_r": -6.2195,
+        "trades": 5,
+        "win_rate": 0.0
+      }
+    },
+    "data_quality": {
+      "in_window_r_ineligible_details": [],
+      "setup_metadata_coverage": {
+        "atr_regime": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "data_source": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "price_vs_ema50": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "rsi_state": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "session_bucket": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "setup_type": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "signal_bar_close_time": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "signal_bar_time": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "signal_reason": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        },
+        "trend_regime": {
+          "in_csv_header": true,
+          "trades_missing_value": 9,
+          "trades_with_value": 0
+        }
+      },
+      "trades_in_window_r_ineligible": 0,
+      "trades_missing_direction": 0,
+      "trades_missing_entry_or_exit_price": 0,
+      "trades_missing_qty": 0,
+      "trades_missing_sl": 0,
+      "trades_missing_tp": 0,
+      "trades_non_finite_r": 0,
+      "trades_outside_canonical_window": 0
+    },
+    "direction_comparison": {
+      "long_expectancy_r": -0.7356,
+      "long_trades": 9,
+      "short_expectancy_r": 0.0,
+      "short_trades": 0,
+      "shorts_underperform_longs": false
+    },
+    "overall": {
+      "avg_loss_r": -1.1096,
+      "avg_win_r": 2.2561,
+      "expectancy_r": -0.7356,
+      "largest_loss_r": -2.0459,
+      "largest_win_r": 2.2561,
+      "max_drawdown_pct": 9.9369,
+      "profit_factor": 0.2542,
+      "r_eligible_trades": 9,
+      "total_r": -6.6204,
+      "trades": 9,
+      "win_rate": 0.1111
+    }
+  },
+  "full_history": {
+    "by_direction": {
+      "BUY": {
+        "avg_loss_r": -1.0927,
+        "avg_win_r": 1.0617,
+        "expectancy_r": -0.4298,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 9.7111,
+        "profit_factor": 0.4318,
+        "r_eligible_trades": 13,
+        "total_r": -5.5874,
+        "trades": 13,
+        "win_rate": 0.3077
+      },
+      "SELL": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 0.0,
+        "expectancy_r": 0.0,
+        "largest_loss_r": 0.0,
+        "largest_win_r": 0.0,
+        "max_drawdown_pct": 0.0994,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 0,
+        "total_r": 0.0,
+        "trades": 1,
+        "win_rate": 0.0
+      }
+    },
+    "by_exit_reason": {
+      "manual_flatten": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 0.0,
+        "expectancy_r": 0.0,
+        "largest_loss_r": 0.0,
+        "largest_win_r": 0.0,
+        "max_drawdown_pct": 0.0994,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 0,
+        "total_r": 0.0,
+        "trades": 1,
+        "win_rate": 0.0
+      },
+      "stop_loss": {
+        "avg_loss_r": -1.0927,
+        "avg_win_r": 0.0,
+        "expectancy_r": -1.0927,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 12.4024,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 9,
+        "total_r": -9.8342,
+        "trades": 9,
+        "win_rate": 0.0
+      },
+      "take_profit": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 1.0617,
+        "expectancy_r": 1.0617,
+        "largest_loss_r": 0.0597,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 0.0,
+        "profit_factor": "inf",
+        "r_eligible_trades": 4,
+        "total_r": 4.2467,
+        "trades": 4,
+        "win_rate": 1.0
+      }
+    },
+    "by_hour_utc": {
+      "13": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 0.6636,
+        "expectancy_r": 0.6636,
+        "largest_loss_r": 0.0597,
+        "largest_win_r": 1.7807,
+        "max_drawdown_pct": 0.0,
+        "profit_factor": "inf",
+        "r_eligible_trades": 3,
+        "total_r": 1.9907,
+        "trades": 3,
+        "win_rate": 1.0
+      },
+      "15": {
+        "avg_loss_r": -0.7593,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.7593,
+        "largest_loss_r": -1.1724,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 3.5508,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 3,
+        "total_r": -2.2778,
+        "trades": 3,
+        "win_rate": 0.0
+      },
+      "16": {
+        "avg_loss_r": -1.2476,
+        "avg_win_r": 0.0,
+        "expectancy_r": -1.2476,
+        "largest_loss_r": -1.2574,
+        "largest_win_r": -1.2379,
+        "max_drawdown_pct": 1.6873,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 2,
+        "total_r": -2.4952,
+        "trades": 3,
+        "win_rate": 0.0
+      },
+      "18": {
+        "avg_loss_r": -1.5523,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.2828,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 4.2463,
+        "profit_factor": 0.7267,
+        "r_eligible_trades": 3,
+        "total_r": -0.8485,
+        "trades": 3,
+        "win_rate": 0.3333
+      },
+      "19": {
+        "avg_loss_r": -0.9783,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.9783,
+        "largest_loss_r": -0.9989,
+        "largest_win_r": -0.9577,
+        "max_drawdown_pct": 2.5152,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 2,
+        "total_r": -1.9566,
+        "trades": 2,
+        "win_rate": 0.0
+      }
+    },
+    "by_session": {
+      "close": {
+        "avg_loss_r": -0.9783,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.9783,
+        "largest_loss_r": -0.9989,
+        "largest_win_r": -0.9577,
+        "max_drawdown_pct": 2.5152,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 2,
+        "total_r": -1.9566,
+        "trades": 2,
+        "win_rate": 0.0
+      },
+      "mid_session": {
+        "avg_loss_r": -1.1254,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.7027,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 8.8493,
+        "profit_factor": 0.2864,
+        "r_eligible_trades": 8,
+        "total_r": -5.6216,
+        "trades": 9,
+        "win_rate": 0.125
+      },
+      "open": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 0.6636,
+        "expectancy_r": 0.6636,
+        "largest_loss_r": 0.0597,
+        "largest_win_r": 1.7807,
+        "max_drawdown_pct": 0.0,
+        "profit_factor": "inf",
+        "r_eligible_trades": 3,
+        "total_r": 1.9907,
+        "trades": 3,
+        "win_rate": 1.0
+      }
+    },
+    "by_setup_rank": {
+      "A": {
+        "avg_loss_r": -1.6092,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.3208,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 5.9196,
+        "profit_factor": 0.701,
+        "r_eligible_trades": 3,
+        "total_r": -0.9623,
+        "trades": 3,
+        "win_rate": 0.3333
+      },
+      "B": {
+        "avg_loss_r": -0.943,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.943,
+        "largest_loss_r": -1.2574,
+        "largest_win_r": -0.5059,
+        "max_drawdown_pct": 4.4925,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 6,
+        "total_r": -5.6581,
+        "trades": 6,
+        "win_rate": 0.0
+      },
+      "untagged": {
+        "avg_loss_r": -0.9577,
+        "avg_win_r": 0.6636,
+        "expectancy_r": 0.2582,
+        "largest_loss_r": -0.9577,
+        "largest_win_r": 1.7807,
+        "max_drawdown_pct": 1.3896,
+        "profit_factor": 2.0786,
+        "r_eligible_trades": 4,
+        "total_r": 1.033,
+        "trades": 5,
+        "win_rate": 0.75
+      }
+    },
+    "by_symbol": {
+      "AAPL": {
+        "avg_loss_r": -0.9577,
+        "avg_win_r": 0.0,
+        "expectancy_r": -0.9577,
+        "largest_loss_r": -0.9577,
+        "largest_win_r": -0.9577,
+        "max_drawdown_pct": 1.3896,
+        "profit_factor": 0.0,
+        "r_eligible_trades": 1,
+        "total_r": -0.9577,
+        "trades": 2,
+        "win_rate": 0.0
+      },
+      "AMZN": {
+        "avg_loss_r": -0.8857,
+        "avg_win_r": 2.2561,
+        "expectancy_r": -0.1002,
+        "largest_loss_r": -1.0586,
+        "largest_win_r": 2.2561,
+        "max_drawdown_pct": 2.1744,
+        "profit_factor": 0.8491,
+        "r_eligible_trades": 4,
+        "total_r": -0.4009,
+        "trades": 4,
+        "win_rate": 0.25
+      },
+      "GOOGL": {
+        "avg_loss_r": -1.2439,
+        "avg_win_r": 1.7807,
+        "expectancy_r": -0.7398,
+        "largest_loss_r": -2.0459,
+        "largest_win_r": 1.7807,
+        "max_drawdown_pct": 8.4349,
+        "profit_factor": 0.2863,
+        "r_eligible_trades": 6,
+        "total_r": -4.4388,
+        "trades": 6,
+        "win_rate": 0.1667
+      },
+      "NVDA": {
+        "avg_loss_r": 0.0,
+        "avg_win_r": 0.105,
+        "expectancy_r": 0.105,
+        "largest_loss_r": 0.0597,
+        "largest_win_r": 0.1503,
+        "max_drawdown_pct": 0.0,
+        "profit_factor": "inf",
+        "r_eligible_trades": 2,
+        "total_r": 0.21,
+        "trades": 2,
+        "win_rate": 1.0
+      }
+    },
+    "data_quality": {
+      "in_window_r_ineligible_details": [],
+      "setup_metadata_coverage": {
+        "atr_regime": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "data_source": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "price_vs_ema50": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "rsi_state": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "session_bucket": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "setup_type": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "signal_bar_close_time": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "signal_bar_time": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "signal_reason": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        },
+        "trend_regime": {
+          "in_csv_header": true,
+          "trades_missing_value": 14,
+          "trades_with_value": 0
+        }
+      },
+      "trades_in_window_r_ineligible": 0,
+      "trades_missing_direction": 0,
+      "trades_missing_entry_or_exit_price": 0,
+      "trades_missing_qty": 0,
+      "trades_missing_sl": 1,
+      "trades_missing_tp": 1,
+      "trades_non_finite_r": 0,
+      "trades_outside_canonical_window": 5
+    },
+    "direction_comparison": {
+      "long_expectancy_r": -0.4298,
+      "long_trades": 13,
+      "short_expectancy_r": 0.0,
+      "short_trades": 1,
+      "shorts_underperform_longs": false
+    },
+    "overall": {
+      "avg_loss_r": -1.0927,
+      "avg_win_r": 1.0617,
+      "expectancy_r": -0.4298,
+      "largest_loss_r": -2.0459,
+      "largest_win_r": 2.2561,
+      "max_drawdown_pct": 9.7195,
+      "profit_factor": 0.4318,
+      "r_eligible_trades": 13,
+      "total_r": -5.5874,
+      "trades": 14,
+      "win_rate": 0.3077
+    }
+  },
+  "generated_at_utc": "2026-06-06T03:45:53+00:00",
+  "metadata_fields": {
+    "missing": [
+      "setup_type",
+      "signal_reason",
+      "trend_regime",
+      "price_vs_ema50",
+      "rsi_state",
+      "atr_regime",
+      "session_bucket",
+      "data_source",
+      "signal_bar_time",
+      "signal_bar_close_time",
+      "signal_type",
+      "volatility_regime"
+    ],
+    "present": [
+      "setup_rank"
+    ],
+    "proposal": "Fields listed under 'missing' are not logged yet (or carry no value in this window). signal_type / volatility_regime have no signal-time source in the current strategy; to add them, classify at signal time in compute_setup_metadata (stock_bot_1h.py) and carry them through the ORDER_SUBMITTED journal row + export_closed_trades.py, same as the Stage 4A fields. Do NOT backfill historical rows (preserve history); analytics will show them once new trades carry the fields."
+  },
+  "source_closed_csv": "closed_trades.csv",
+  "start_equity": 10000.0
+}

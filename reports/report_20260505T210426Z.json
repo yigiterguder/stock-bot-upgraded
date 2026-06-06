@@ -1,0 +1,154 @@
+{
+  "breakdowns": {
+    "by_atr_regime": {
+      "unknown": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 6
+      }
+    },
+    "by_direction": {
+      "BUY": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      },
+      "SELL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_exit_reason": {
+      "manual_flatten": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "stop_loss": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "take_profit": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 4
+      }
+    },
+    "by_hour": {
+      "13": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 3
+      },
+      "16": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "18": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "19": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_setup_rank": {
+      "?": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 5
+      },
+      "A": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      }
+    },
+    "by_symbol": {
+      "AAPL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      },
+      "AMZN": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "GOOGL": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 1
+      },
+      "NVDA": {
+        "note": "insufficient_samples (<10)",
+        "trade_count": 2
+      }
+    }
+  },
+  "config": {
+    "min_bucket_trades": 10
+  },
+  "execution_safety": {
+    "by_event_type": {
+      "ORDER_SUBMITTED": 4,
+      "PENDING_QUEUED": 5,
+      "SAFETY_RECOVERY": 10,
+      "STOP_ATTACHED": 1,
+      "TP_HIT_MARKET_CLOSED": 1
+    },
+    "by_reason": {
+      "setup_rank=A": 1,
+      "setup_rank=B": 4,
+      "tp_hit_market_closed_stop_kept": 1,
+      "underprotected_position": 1,
+      "unprotected_position": 9
+    },
+    "by_symbol": {
+      "AAPL": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY": 7
+      },
+      "AMZN": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY": 1,
+        "STOP_ATTACHED": 1,
+        "TP_HIT_MARKET_CLOSED": 1
+      },
+      "META": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 2,
+        "SAFETY_RECOVERY": 1
+      },
+      "MSFT": {
+        "ORDER_SUBMITTED": 1,
+        "PENDING_QUEUED": 1,
+        "SAFETY_RECOVERY": 1
+      }
+    },
+    "emergency_flatten_count": 0,
+    "order_blocked_count": 0,
+    "order_submitted_count": 4,
+    "pending_queued_count": 5,
+    "safety_recovery_count": 10,
+    "stop_attach_deferred_count": 0,
+    "stop_attach_failed_count": 0,
+    "stop_attached_count": 1,
+    "stop_attached_partial_or_timeout_count": 0,
+    "terminal_no_fill_count": 0,
+    "total_events": 21
+  },
+  "overall": {
+    "expectancy_r": 0.6578,
+    "gross_loss": 138.96,
+    "gross_win": 1571.84,
+    "loss_count": 2,
+    "max_drawdown": 138.96,
+    "median_r": 0.1503,
+    "net_pnl": 1432.88,
+    "profit_factor": 11.3115,
+    "stdev_r": 1.1866,
+    "trade_count": 6,
+    "win_count": 4,
+    "win_rate": 0.6667
+  },
+  "rejections": {
+    "by_reason": {},
+    "by_status": {},
+    "by_symbol": {},
+    "total": 0
+  }
+}
