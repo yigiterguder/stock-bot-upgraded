@@ -26,6 +26,8 @@ import sys
 from typing import List, Optional
 
 from analysis import suggestion_engine
+from analysis import mae_mfe
+from analysis import readiness_report
 from analysis.analyzer import analyze, write_report
 from analysis.live_readiness import write_live_readiness, r_ineligible_details
 from analysis.analytics import write_analytics
@@ -48,6 +50,61 @@ def _newest(paths: List[str]) -> Optional[str]:
 
 def _hr(char: str = "-", width: int = 72) -> str:
     return char * width
+
+
+def _load_candles_by_symbol(symbols, *, cache_prefix="cache_stock_1h_"):
+    """Best-effort load of 1h OHLC candles per symbol from the bot's cache.
+    Missing/unreadable cache -> that symbol is simply absent (MAE/MFE then
+    reports it as unavailable, never zero). Pure I/O; never raises."""
+    out = {}
+    for sym in sorted({s for s in symbols if s}):
+        path = f"{cache_prefix}{sym}.json"
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            candles = data.get("candles") if isinstance(data, dict) else data
+            if isinstance(candles, list) and candles:
+                out[sym] = candles
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+    return out
+
+
+def _scan_latest_signal_statuses(strategy_version):
+    """Count execution_status values across latest_signal_*.json (status
+    consistency view). Best-effort; never raises."""
+    counts = {}
+    for path in glob.glob(f"latest_signal_*_{strategy_version.lower()}.json"):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            st = d.get("execution_status") or d.get("status") or "UNKNOWN"
+            counts[st] = counts.get(st, 0) + 1
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+    return counts
+
+
+def _load_strategy_config_full(path="strategy_config.json"):
+    """Load the full strategy_config.json for report rendering; {} on failure."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _write_text(path, text):
+    """Atomic-ish text write; returns path or None on failure."""
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+    except OSError as e:
+        print(f"[REPORT] write failed {path}: {type(e).__name__}:{e}")
+        return None
 
 
 def _parse_since(s: str) -> datetime.datetime:
@@ -831,7 +888,7 @@ def main(argv=None) -> int:
             args.reports_dir, "live_readiness.json"
         )
         canonical_scope = "canonical" if canonical_since_dt is not None else "full_history"
-        write_live_readiness(
+        readiness_payload = write_live_readiness(
             trades,
             readiness_out,
             source_report=report_path,
@@ -840,6 +897,45 @@ def main(argv=None) -> int:
             canonical_since=canonical_since_dt,
             canonical_since_reason=canonical_since_reason,
         )
+
+        # ---- Stage 4: MAE/MFE + human-readable readiness report -------------
+        # Additive sidecars only; the canonical live_readiness.json schema and
+        # the analyzer report JSON are unchanged (old reports stay readable).
+        # MAE/MFE is over the FULL closed-trade set; candles missing -> that
+        # trade is "unavailable", never zeroed.
+        candles_by_symbol = _load_candles_by_symbol([t.symbol for t in trades])
+        mae_summary = mae_mfe.summarize(trades, candles_by_symbol)
+        mae_report = readiness_report.build_mae_report(mae_summary)
+        mae_out = os.path.join(args.reports_dir, "mae_mfe.json")
+        try:
+            os.makedirs(args.reports_dir, exist_ok=True)
+            with open(mae_out, "w", encoding="utf-8") as f:
+                json.dump(mae_report, f, indent=2)
+            print(f"[MAE/MFE] wrote {mae_out} "
+                  f"computed={mae_report['computed']} unavailable={mae_report['unavailable']}")
+        except OSError as e:
+            print(f"[MAE/MFE] write failed: {type(e).__name__}:{e}")
+
+        # Authoritative verdict from the bot's gate (lazy import: alpaca clients
+        # are lazy, so importing the bot here is side-effect free).
+        try:
+            import stock_bot_1h as _bot
+            _now = datetime.datetime.now(datetime.timezone.utc)
+            _gate_ok, _gate_reasons = _bot.evaluate_live_readiness(readiness_payload, now=_now)
+            _cfg_full = _load_strategy_config_full()
+            md = readiness_report.render_readiness_markdown(
+                readiness_payload, _cfg_full, _gate_ok, _gate_reasons,
+                mae_summary=mae_summary,
+                latest_signal_statuses=_scan_latest_signal_statuses(_bot.STRATEGY_VERSION),
+                generated_at=_now.isoformat(timespec="seconds"),
+            )
+            md_out = os.path.join(args.reports_dir, "live_readiness_report.md")
+            if _write_text(md_out, md):
+                print(f"[READINESS REPORT] wrote {md_out} verdict="
+                      f"{'LIVE READY' if _gate_ok else 'LIVE BLOCKED'} "
+                      f"failed_gates={0 if _gate_ok else len(_gate_reasons)}")
+        except Exception as e:
+            print(f"[READINESS REPORT] skipped: {type(e).__name__}:{e}")
 
     # Stage 3B analytics (diagnostics only). Always over the FULL unfiltered
     # closed-trade set (independent of --since/--rank) so full-history and

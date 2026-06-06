@@ -1,0 +1,220 @@
+{
+  "available": true,
+  "computed": 11,
+  "unavailable": 3,
+  "avg_mae_r": 1.17253,
+  "avg_mfe_r": 0.900443,
+  "share_reached_0_5r": 0.454545,
+  "share_reached_1r": 0.363636,
+  "share_reached_1_5r": 0.181818,
+  "share_reached_2r": 0.181818,
+  "avg_time_to_mfe": 19.586273,
+  "avg_time_in_trade": 49.887809,
+  "diagnosis_counts": {
+    "stopped_with_no_room": 6,
+    "gave_back_winner": 1
+  },
+  "rows": [
+    {
+      "symbol": "NVDA",
+      "direction": "BUY",
+      "setup_rank": "",
+      "exit_reason": "take_profit",
+      "r_multiple": 0.05970073720526221,
+      "mae_r": 0.081717,
+      "mfe_r": 1.324771,
+      "reached_0_5r": true,
+      "reached_1r": true,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 0.8114,
+      "time_to_mae": 0.8114,
+      "time_in_trade": 0.8781,
+      "diagnosis_tags": []
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "",
+      "exit_reason": "take_profit",
+      "r_multiple": 1.7806921007581358,
+      "mae_r": 0.609924,
+      "mfe_r": 2.375885,
+      "reached_0_5r": true,
+      "reached_1r": true,
+      "reached_1_5r": true,
+      "reached_2r": true,
+      "time_to_mfe": 1.8108,
+      "time_to_mae": 0.8108,
+      "time_in_trade": 2.1464,
+      "diagnosis_tags": []
+    },
+    {
+      "symbol": "AMZN",
+      "direction": "BUY",
+      "setup_rank": "A",
+      "exit_reason": "take_profit",
+      "r_multiple": 2.2560801144492104,
+      "mae_r": 0.0,
+      "mfe_r": 2.343347,
+      "reached_0_5r": true,
+      "reached_1r": true,
+      "reached_1_5r": true,
+      "reached_2r": true,
+      "time_to_mfe": 115.1894,
+      "time_to_mae": null,
+      "time_in_trade": 115.5678,
+      "diagnosis_tags": []
+    },
+    {
+      "symbol": "AMZN",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -0.5995393500746548,
+      "mae_r": 1.249225,
+      "mfe_r": 0.334689,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 28.0822,
+      "time_to_mae": 94.0822,
+      "time_in_trade": 94.1656,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -0.5058823529411764,
+      "mae_r": 1.082352,
+      "mfe_r": 1.350588,
+      "reached_0_5r": true,
+      "reached_1r": true,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 28.0814,
+      "time_to_mae": 94.0814,
+      "time_in_trade": 94.1561,
+      "diagnosis_tags": [
+        "gave_back_winner"
+      ]
+    },
+    {
+      "symbol": "AMZN",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -0.9988584474885984,
+      "mae_r": 1.113014,
+      "mfe_r": 0.171201,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 17.9136,
+      "time_to_mae": 18.9136,
+      "time_in_trade": 18.9608,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -1.2378576180971412,
+      "mae_r": 1.383235,
+      "mfe_r": 0.716569,
+      "reached_0_5r": true,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 1.9136,
+      "time_to_mae": 44.9136,
+      "time_in_trade": 44.9808,
+      "diagnosis_tags": []
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -1.2573770491803349,
+      "mae_r": 2.168851,
+      "mfe_r": 0.170477,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 0.91,
+      "time_to_mae": 20.91,
+      "time_in_trade": 20.9694,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    },
+    {
+      "symbol": "AMZN",
+      "direction": "BUY",
+      "setup_rank": "B",
+      "exit_reason": "stop_loss",
+      "r_multiple": -1.058631921824087,
+      "mae_r": 1.058631,
+      "mfe_r": 0.366451,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 18.9114,
+      "time_to_mae": 114.9114,
+      "time_in_trade": 115.9106,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "A",
+      "exit_reason": "stop_loss",
+      "r_multiple": -1.1724105011933181,
+      "mae_r": 1.632457,
+      "mfe_r": 0.448689,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 0.9133,
+      "time_to_mae": 21.9133,
+      "time_in_trade": 21.9861,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    },
+    {
+      "symbol": "GOOGL",
+      "direction": "BUY",
+      "setup_rank": "A",
+      "exit_reason": "stop_loss",
+      "r_multiple": -2.0459459459459497,
+      "mae_r": 2.518426,
+      "mfe_r": 0.302208,
+      "reached_0_5r": false,
+      "reached_1r": false,
+      "reached_1_5r": false,
+      "reached_2r": false,
+      "time_to_mfe": 0.9119,
+      "time_to_mae": 18.9119,
+      "time_in_trade": 19.0442,
+      "diagnosis_tags": [
+        "stopped_with_no_room"
+      ]
+    }
+  ]
+}
