@@ -4,9 +4,11 @@ client / SDK initialization, and the dependency manifest is complete.
 Proves:
   - importing the pure config/gate/readiness modules (bot_config, live_gates,
     signal_status) does not construct any Alpaca client or touch the network;
-  - importing stock_bot_1h leaves BOTH lazy client caches (_trading_client,
-    _data_client) at None — i.e. no TradingClient / data client is built at
-    import time (no credentials or connectivity required to import);
+  - importing stock_bot_1h leaves the lazy TradingClient cache (_trading_client)
+    and the data layer's lazy market-data client cache
+    (data.providers._data_client, extracted in Task 8) at None — i.e. no
+    TradingClient / data client is built at import time (no credentials or
+    connectivity required to import);
   - the execution-layer Alpaca SDK import stays lazy: execution.orders._SDK_CACHE
     is None until an order is actually built;
   - requirements.txt exists and lists every third-party runtime dependency the
@@ -33,8 +35,10 @@ record("1. pure modules (bot_config/live_gates/signal_status) import cleanly", T
 
 # 2) importing the bot does NOT build a client (lazy caches still None)
 import stock_bot_1h as b    # noqa: E402
+import data.providers as _dp   # noqa: E402  (data-layer client cache, Task 8)
 record("2a. bot imports without constructing a TradingClient", b._trading_client is None)
-record("2b. bot imports without constructing a data client", b._data_client is None)
+record("2b. bot imports without constructing a data client (data.providers._data_client)",
+       _dp._data_client is None)
 
 # 3) execution-layer Alpaca SDK import is lazy (not loaded at import)
 from execution import orders as o   # noqa: E402
