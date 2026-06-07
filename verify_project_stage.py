@@ -43,7 +43,9 @@ def func_body(name):
 
 
 # 1) age-out happens before the live-readiness gate in fill_pending_paper_order
-fp = func_body("fill_pending_paper_order")
+# (extracted to orchestration/entry_flow.py in Task 9; follow the re-exported
+# function to its real definition rather than scanning the monolith source).
+fp = inspect.getsource(b.fill_pending_paper_order)
 try:
     ok1 = fp.index("rejected_pending_too_old") < fp.index("live_entries_allowed()")
 except ValueError:

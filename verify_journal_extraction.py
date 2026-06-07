@@ -40,10 +40,13 @@ record("2. no local def of append_execution_journal remains in bot",
        "def append_execution_journal(" not in src)
 # Count callers across the bot + the state package: queue_pending_paper_order
 # (one caller) moved to state/paper_state.py in Stage 4, so callers are now
-# split across modules. The function-definition line in state/journal.py is
-# excluded so we count only invocations.
+# split across modules. The orchestration entry/safety flows (Task 9) carried
+# fill_pending_paper_order + manage_stop_only_take_profit — the heaviest
+# journal callers — out of the monolith. The function-definition line in
+# state/journal.py is excluded so we count only invocations.
 _caller_files = ["stock_bot_1h.py", "state/paper_state.py", "state/journal.py",
-                 "execution/protection.py"]
+                 "execution/protection.py", "orchestration/entry_flow.py",
+                 "orchestration/safety_flow.py"]
 n_calls = 0
 for _pf in _caller_files:
     if os.path.exists(_pf):
