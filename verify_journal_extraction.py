@@ -42,7 +42,8 @@ record("2. no local def of append_execution_journal remains in bot",
 # (one caller) moved to state/paper_state.py in Stage 4, so callers are now
 # split across modules. The function-definition line in state/journal.py is
 # excluded so we count only invocations.
-_caller_files = ["stock_bot_1h.py", "state/paper_state.py", "state/journal.py"]
+_caller_files = ["stock_bot_1h.py", "state/paper_state.py", "state/journal.py",
+                 "execution/protection.py"]
 n_calls = 0
 for _pf in _caller_files:
     if os.path.exists(_pf):
