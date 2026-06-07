@@ -20,6 +20,7 @@ import datetime
 import json
 import os
 
+import bot_config
 from bot_config import STRATEGY_VERSION
 import signal_status as signal_status_mod
 
@@ -73,7 +74,7 @@ def _metadata_journal_kwargs(metadata):
 
 def save_latest_signal_json(symbol, setup, *, signal_status=None,
                             execution_status=None, block_reason="",
-                            pending_exists=False):
+                            pending_exists=False, watch_only=False):
     """Write latest_signal_<symbol>.json reflecting the REAL final decision.
 
     `execution_status` is the honest outcome (see signal_status.py). The
@@ -86,6 +87,14 @@ def save_latest_signal_json(symbol, setup, *, signal_status=None,
     (execution_status==SUBMITTED). If a queued status arrives without that
     backing it is downgraded to BLOCKED_OTHER so the file can never falsely
     claim a pending order exists.
+
+    Every file carries the mandatory consistency fields (timestamp, symbol,
+    signal_status, setup_rank, execution_status, block_reason, config_mode,
+    go_live, b_tier_trade_enabled, is_stale) so a reader never has to guess and
+    a stale/partial file fails closed. `watch_only` (a config watch-list
+    symbol) forces execution_status to WATCH_ONLY_BLOCKED while still showing
+    the BUY/SELL signal_status — a signal alone never implies an executable
+    trade.
     """
     filename = f"latest_signal_{symbol}_{STRATEGY_VERSION.lower()}.json"
     timestamp = datetime.datetime.now().isoformat(timespec="seconds")
@@ -97,6 +106,20 @@ def save_latest_signal_json(symbol, setup, *, signal_status=None,
         setup_present=setup is not None, block_reason=block_reason,
     )
 
+    # Watch-only symbols are evaluated/logged but NEVER entered: make the
+    # execution_status say so (never an executable status for a watch symbol).
+    if watch_only and eff_status not in signal_status_mod.EXECUTABLE_STATUSES:
+        eff_status = signal_status_mod.WATCH_ONLY_BLOCKED
+        block_reason = block_reason or "watch-only symbol (config); evaluated/logged, never entered"
+
+    # Fail closed if the just-written timestamp is somehow bad. The live writer
+    # always stamps "now" (fresh), so this is defensive; READERS re-check
+    # staleness against current time via resolve_latest_signal_status.
+    is_stale = signal_status_mod.signal_timestamp_is_stale(timestamp)
+    if is_stale:
+        eff_status = signal_status_mod.STALE_UNKNOWN_BLOCKED
+        block_reason = block_reason or "stale/unknown signal timestamp"
+
     payload = {
         "strategy_version": STRATEGY_VERSION,
         "symbol": symbol,
@@ -105,6 +128,13 @@ def save_latest_signal_json(symbol, setup, *, signal_status=None,
         "signal_status": signal_status if signal_status is not None else ("NO_SETUP" if setup is None else ""),
         "execution_status": eff_status,
         "block_reason": block_reason or "",
+        "setup_rank": (setup.get("setup_rank", "") if setup is not None else ""),
+        # ---- mandatory report/signal-consistency fields (read live so the
+        # file states the policy that applied at write time) ----
+        "config_mode": bot_config.TRADING_MODE,
+        "go_live": bool(bot_config.GO_LIVE),
+        "b_tier_trade_enabled": bool(bot_config.B_TIER_TRADE_ENABLED),
+        "is_stale": bool(is_stale),
     }
     if setup is not None:
         payload.update({
@@ -118,7 +148,6 @@ def save_latest_signal_json(symbol, setup, *, signal_status=None,
             "risk_dollars": round(setup["risk_dollars"], 2),
             "account_balance": round(setup["balance"], 2),
             "execution_note": "Fill at NEXT 1h candle open +/- execution buffer",
-            "setup_rank": setup.get("setup_rank", ""),
         })
     with open(filename, "w") as f:
         json.dump(payload, f, indent=2)

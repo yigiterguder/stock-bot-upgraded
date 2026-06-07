@@ -1,0 +1,22 @@
+# Runtime + test dependencies for the 1h stock-bot.
+#
+#   pip install -r requirements.txt
+#
+# The verify_*.py suites are plain stdlib scripts (no pytest/test framework to
+# install) — they need only the runtime packages below. Importing the bot or
+# the pure config/gate/readiness modules does NOT construct an Alpaca client or
+# touch the network: the TradingClient / data client are built lazily inside
+# get_trading_client() / get_data_client(), and the order-submission SDK classes
+# are imported lazily inside execution/orders.py. So the pure suites run with no
+# API credentials and no connectivity.
+#
+# Pins are lower bounds matching a known-good environment; newer compatible
+# releases are allowed.
+
+alpaca-py>=0.43.2      # broker SDK (lazy clients + lazy order-SDK import in execution/orders.py)
+yfinance>=1.3.0        # backtest/research candles only (never used for live entries)
+pandas>=2.2            # dataframes for analytics + charting (imported lazily)
+numpy>=1.26            # numeric backbone for pandas / analytics
+matplotlib>=3.8        # chart rendering (imported lazily)
+mplfinance>=0.12.10b0  # candlestick charts (imported lazily)
+plotly>=5.20           # interactive HTML reports (imported lazily)

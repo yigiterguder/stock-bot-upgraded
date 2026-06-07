@@ -1,0 +1,12 @@
+{
+  "_note": "Sample AUTHORITATIVE live-readiness object (sanitized fixture) used by verify_report_signal_consistency.py so the test never depends on runtime reports/ output. Mirrors the shape run_analysis.py writes to reports/live_readiness.json: canonical trades > 0 with LIVE-BLOCKING (negative-expectancy) metrics.",
+  "trades": 9,
+  "r_eligible_trades": 9,
+  "expectancy_r": -0.735603,
+  "profit_factor": 0.254163,
+  "win_rate": 0.111111,
+  "max_drawdown_pct": 9.936912,
+  "max_consecutive_losses": 8,
+  "scope": "canonical",
+  "generated_at_utc": "2026-06-07T01:01:06+00:00"
+}

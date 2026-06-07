@@ -178,6 +178,72 @@ def symbol_is_tradable(symbol: str, cfg: dict) -> bool:
     return symbol_trade_status(symbol, cfg) == "trade"
 
 
+def _clean_symbols(seq) -> set:
+    """Normalize a config symbol list: drop non-strings/blanks, strip, upper,
+    de-duplicate. Fail-closed: a None / non-iterable / garbage entry yields an
+    empty set rather than raising."""
+    out = set()
+    if not isinstance(seq, (list, tuple, set)):
+        return out
+    for s in seq:
+        if isinstance(s, str) and s.strip():
+            out.add(s.strip().upper())
+    return out
+
+
+def resolve_universe(cfg: dict) -> dict:
+    """Resolve strategy_config.json -> symbols{} into DISJOINT, fail-closed
+    buckets. This is the single source of truth for the trading universe;
+    the bot must derive its entry/watch/disabled sets from here rather than
+    from any hardcoded list.
+
+    Precedence mirrors symbol_trade_status: disabled > watch > trade, so a
+    symbol listed in two buckets can never be upgraded into 'trade'. A symbol
+    absent from every list appears in NO bucket (it is therefore never an
+    entry or watch candidate -> fail closed; it can only ever be touched if it
+    has live broker/pending state, via managed_universe()).
+
+    Returns {'trade': [...], 'watch': [...], 'disabled': [...]} - each an
+    uppercased, de-duplicated, sorted list.
+    """
+    disabled = _clean_symbols(_get(cfg, "symbols", "disabled_symbols", default=[]))
+    watch = _clean_symbols(_get(cfg, "symbols", "watch_symbols", default=[])) - disabled
+    trade = _clean_symbols(_get(cfg, "symbols", "trade_symbols", default=[])) - disabled - watch
+    return {"trade": sorted(trade), "watch": sorted(watch), "disabled": sorted(disabled)}
+
+
+def managed_universe(cfg: dict, *, broker_positions=(), broker_orders=(),
+                     pending_orders=()) -> dict:
+    """Split the run's symbols into the entry universe vs the full managed set.
+    Pure + fail-closed; combines the config buckets with live broker/pending
+    state (which the bot supplies).
+
+      entry_symbols   -- 'trade' bucket: the ONLY symbols eligible for NEW
+                         entries (still subject to per-symbol readiness / rank /
+                         risk gates downstream; eligibility != permission).
+      watch_symbols   -- 'watch' bucket: evaluated/logged, never new entries.
+      disabled_symbols-- 'disabled' bucket (explicit), for reporting.
+      managed_symbols -- entry ∪ watch ∪ any symbol that currently has a real
+                         broker position/order or a local pending order. A
+                         disabled or absent symbol appears here ONLY because it
+                         carries broker/pending state requiring safety
+                         management - never because it is tradable.
+    """
+    u = resolve_universe(cfg)
+    entry = set(u["trade"])
+    watch = set(u["watch"])
+    broker_state = (_clean_symbols(broker_positions)
+                    | _clean_symbols(broker_orders)
+                    | _clean_symbols(pending_orders))
+    managed = entry | watch | broker_state
+    return {
+        "entry_symbols": sorted(entry),
+        "watch_symbols": sorted(watch),
+        "disabled_symbols": list(u["disabled"]),
+        "managed_symbols": sorted(managed),
+    }
+
+
 def evaluate_symbol_readiness(metrics: Optional[dict], symbol: str, cfg: dict) -> list[dict]:
     """Per-symbol readiness gates. `metrics` is one symbol's aggregate bundle
     (from live_readiness.aggregate_metrics) or None when the symbol has no

@@ -77,7 +77,9 @@ ok5 = isinstance(getattr(b, "_STATE_TRUSTED_KEY", None), str)
 record("5. _STATE_TRUSTED_KEY exists", ok5, f"={getattr(b, '_STATE_TRUSTED_KEY', None)!r}")
 
 # 6) save_paper_trade_state uses fsync + os.replace
-sv = func_body("save_paper_trade_state")
+# (extracted to state/paper_state.py in Stage 4; follow the re-exported
+# function to its real definition rather than scanning the monolith source).
+sv = inspect.getsource(b.save_paper_trade_state)
 ok6 = "os.fsync" in sv and "os.replace(tmp" in sv
 record("6. save uses fsync + os.replace", ok6)
 

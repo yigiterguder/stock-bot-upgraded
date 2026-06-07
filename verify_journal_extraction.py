@@ -38,8 +38,18 @@ for n in ("append_execution_journal", "_migrate_execution_journal_if_needed",
 src = open("stock_bot_1h.py", encoding="utf-8").read()
 record("2. no local def of append_execution_journal remains in bot",
        "def append_execution_journal(" not in src)
-n_calls = src.count("append_execution_journal(")
-record("2b. append_execution_journal call sites present in bot", n_calls >= 12, f"calls={n_calls}")
+# Count callers across the bot + the state package: queue_pending_paper_order
+# (one caller) moved to state/paper_state.py in Stage 4, so callers are now
+# split across modules. The function-definition line in state/journal.py is
+# excluded so we count only invocations.
+_caller_files = ["stock_bot_1h.py", "state/paper_state.py", "state/journal.py"]
+n_calls = 0
+for _pf in _caller_files:
+    if os.path.exists(_pf):
+        _t = open(_pf, encoding="utf-8").read()
+        n_calls += _t.count("append_execution_journal(") - _t.count("def append_execution_journal(")
+record("2b. append_execution_journal call sites present (bot + state pkg)",
+       n_calls >= 12, f"calls={n_calls}")
 
 # 3) schema unchanged vs the live on-disk journal header
 if os.path.exists("execution_journal_stock_1h_v1.csv"):

@@ -45,6 +45,7 @@ from bot_config import (  # noqa: E402  (re-export; keep names on this module)
     USE_EMA_SLOPE_FILTER, EMA_SLOPE_LOOKBACK, USE_EMA_RETEST_FILTER,
     RSI_BUY_LOW, RSI_BUY_HIGH, RSI_SELL_LOW, RSI_SELL_HIGH,
     EARLY_EXIT_RSI_BUY, EARLY_EXIT_RSI_SELL,
+    TRADE_SYMBOLS, WATCH_SYMBOLS, DISABLED_SYMBOLS, CONFIGURED_SYMBOLS,
 )
 
 # Operational flags that are NOT config-derived (plain literals) stay here.
@@ -468,7 +469,9 @@ def plot_backtest_trades(symbol, candles, ema50s, ema200s, trades,
         plt.show()
 
 # STRATEGY_VERSION is imported from bot_config (config seam).
-PAPER_TRADE_STATE_FILE = "paper_trade_state_stock_1h.json"
+# PAPER_TRADE_STATE_FILE moved to state/paper_state.py with the paper-state
+# loader/saver (decomposition Stage 4); re-exported there (see the shim near
+# the PAPER TRADE STATE section below) so existing call sites keep working.
 
 # ================ ALPACA EXECUTION ================
 ALPACA_API_KEY = os.environ.get("ALPACA_API_KEY", "")
@@ -490,10 +493,17 @@ def get_trading_client():
     return _trading_client
 
 
-def normalize_order_price(price):
-    if price >= 1.0:
-        return round(price, 2)
-    return round(price, 4)
+# Alpaca order submission extracted to execution/orders.py (execution Stage 1).
+# Re-exported here so all internal call sites and external importers keep
+# working unchanged. The order functions call back into this module (the live
+# gate, get_trading_client, _enum_norm) via a lazy handle, and import the
+# Alpaca SDK lazily, so there is no import cycle.
+from execution.orders import (  # noqa: E402  (re-export; keep names on this module)
+    normalize_order_price,
+    submit_alpaca_market_order,
+    submit_alpaca_bracket_order,
+    submit_stop_loss_order,
+)
 
 
 def get_alpaca_equity():
@@ -1673,64 +1683,8 @@ def print_recent_fill_activities(symbol, activities, max_show=5):
             f"price={_fmt_num(price)} time={ts} order_id={order_id}"
         )
 
-def submit_alpaca_market_order(symbol, side, qty, client_order_id):
-    assert_order_allowed(f"market order {symbol} {side} qty={qty}")
-
-    req = MarketOrderRequest(
-        symbol=symbol,
-        qty=qty,
-        side=OrderSide.BUY if side == "BUY" else OrderSide.SELL,
-        time_in_force=TimeInForce.DAY,
-        client_order_id=client_order_id,
-    )
-
-    return get_trading_client().submit_order(order_data=req)
-
-
-def submit_alpaca_bracket_order(
-    symbol,
-    side,
-    qty,
-    tp_price,
-    sl_price,
-    client_order_id,
-):
-    """Submit a real Alpaca bracket order: market parent + OCO TP/SL children.
-
-    The broker is the single source of truth for the take-profit; the
-    in-process manage_stop_only_take_profit poll is no longer required for
-    new entries. Children are auto-canceled OCO-style when one fills.
-
-    Returns the parent order object (with `.legs` populated when
-    `nested=True` is supported by the SDK / response). Raises on submit
-    failure - the caller is expected to catch and abort the entry.
-    """
-    assert_order_allowed(f"bracket order {symbol} {side} qty={qty}")
-
-    if tp_price is None or sl_price is None:
-        raise ValueError(
-            f"bracket order requires both tp_price and sl_price; "
-            f"got tp={tp_price} sl={sl_price}"
-        )
-
-    side_enum = OrderSide.BUY if side == "BUY" else OrderSide.SELL
-    # Children are GTC so they survive across sessions if the parent fills
-    # near the close - matches Alpaca's bracket recommendation.
-    req = MarketOrderRequest(
-        symbol=symbol,
-        qty=qty,
-        side=side_enum,
-        time_in_force=TimeInForce.GTC,
-        order_class=OrderClass.BRACKET,
-        take_profit=TakeProfitRequest(
-            limit_price=normalize_order_price(float(tp_price)),
-        ),
-        stop_loss=StopLossRequest(
-            stop_price=normalize_order_price(float(sl_price)),
-        ),
-        client_order_id=client_order_id,
-    )
-    return get_trading_client().submit_order(order_data=req)
+# submit_alpaca_market_order / submit_alpaca_bracket_order extracted to
+# execution/orders.py (execution Stage 1); re-exported above.
 
 
 def _extract_bracket_leg_ids(parent_order):
@@ -1865,8 +1819,8 @@ def _sum_pending_close_market_qty(orders, position_side):
     insufficient available qty. Treat the in-flight exit as protection
     intent rather than an unprotected position.
 
-    Stop and stop-limit orders are excluded — those are stop protection,
-    handled by ``_sum_stop_closing_qty``. Limit orders are excluded — a
+    Stop and stop-limit orders are excluded â€” those are stop protection,
+    handled by ``_sum_stop_closing_qty``. Limit orders are excluded â€” a
     pending limit close is not a market exit and the standard protection
     flow handles it.
     """
@@ -2119,90 +2073,8 @@ def recover_unprotected_position(symbol, position):
 
     return "failed", None
 
-def submit_stop_loss_order(symbol, position, sl_price):
-    # Live gate: no order type may bypass the live switch. Returns None
-    # (failure) rather than raising so existing `if submit_stop_loss_order(...)`
-    # callers degrade gracefully. With ALPACA_PAPER=False and GO_LIVE=False
-    # the bot is fully off, so no live position can exist to need a stop.
-    if _live_trading_blocked():
-        print(f"[LIVE BLOCK] {symbol} safety stop blocked: ALPACA_PAPER=False and GO_LIVE=False")
-        return None
-
-    pos_side = _enum_norm(getattr(position, "side", None))
-
-    # Whole-share-only: floor a possibly-fractional position qty so we never
-    # submit a stop for more than we hold. Bail out if there's nothing to
-    # protect (qty<1 means a fractional remainder we can't stop on).
-    try:
-        raw_qty = abs(float(position.qty))
-    except (TypeError, ValueError) as e:
-        print(f"[STOP ERROR] {symbol} bad qty: {type(e).__name__}:{e}")
-        return False
-
-    qty = math.floor(raw_qty)
-    if qty < 1:
-        print(f"[STOP ERROR] {symbol} qty<1 (raw={raw_qty}); cannot attach stop")
-        return False
-
-    if pos_side == "long":
-        close_side = OrderSide.SELL
-    elif pos_side == "short":
-        close_side = OrderSide.BUY
-    else:
-        print(f"[STOP ERROR] {symbol} unknown side={pos_side}")
-        return False
-
-    # Sanity: a wrong-sided stop fires instantly. Reject before submit.
-    try:
-        ref_price = float(
-            getattr(position, "current_price", None)
-            or getattr(position, "avg_entry_price", None)
-            or 0.0
-        )
-    except (TypeError, ValueError):
-        ref_price = 0.0
-
-    if ref_price > 0:
-        if pos_side == "long" and sl_price >= ref_price:
-            print(
-                f"[STOP ERROR] {symbol} long stop {sl_price:.4f} not below "
-                f"ref price {ref_price:.4f}; refusing to submit"
-            )
-            return False
-        if pos_side == "short" and sl_price <= ref_price:
-            print(
-                f"[STOP ERROR] {symbol} short stop {sl_price:.4f} not above "
-                f"ref price {ref_price:.4f}; refusing to submit"
-            )
-            return False
-
-    client_order_id = (
-        f"safety_sl_{symbol}_"
-        f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-    )
-
-    req = StopOrderRequest(
-        symbol=symbol,
-        qty=qty,
-        side=close_side,
-        time_in_force=TimeInForce.GTC,
-        stop_price=normalize_order_price(sl_price),
-        client_order_id=client_order_id,
-    )
-
-    try:
-        order = get_trading_client().submit_order(order_data=req)
-        print(
-            f"[STOP ATTACHED] {symbol} raw_position_qty={raw_qty} "
-            f"stop_qty={qty} sl={sl_price:.2f} id={order.id}"
-        )
-        # Return the new stop order id so callers (notably the safety-recovery
-        # verifier) can record it in the journal. Truthy on success, None on
-        # failure - existing `if submit_stop_loss_order(...)` callers still work.
-        return getattr(order, "id", None) or True
-    except Exception as e:
-        print(f"[STOP ERROR] {symbol} failed: {type(e).__name__}:{e}")
-        return None
+# submit_stop_loss_order extracted to execution/orders.py (execution Stage 1);
+# re-exported above.
 
 def _existing_stop_price_from_orders(orders):
     """Return the stop_price of the first active stop-side order/leg, or None.
@@ -4048,15 +3920,16 @@ def compute_metrics(trades, trade_events=None):
     }
 
 
-# Active live/paper trading universe.
-# Restricted to symbols that showed positive edge in the latest 1h backtest:
-#   AMZN: PF 1.16, +2.40% return    GOOGL: PF 1.16, +2.33% return
-# AAPL, MSFT, NVDA, TSLA, META are disabled because the current backtest
-# shows PF < 1 and negative net return on this strategy version. Keep the
-# full list below so they can be re-enabled after a strategy update.
-BATCH_SYMBOLS = ["AMZN", "GOOGL"]
-BATCH_SYMBOLS_INACTIVE = ["AAPL", "MSFT", "NVDA", "TSLA", "META"]
-BATCH_SYMBOLS_ALL = BATCH_SYMBOLS + BATCH_SYMBOLS_INACTIVE
+# Active live/paper trading universe is sourced from strategy_config.json
+# (single source of truth), resolved fail-closed by live_gates and re-exported
+# from bot_config as TRADE_SYMBOLS / WATCH_SYMBOLS / DISABLED_SYMBOLS. The old
+# hardcoded BATCH_SYMBOLS / BATCH_SYMBOLS_INACTIVE / BATCH_SYMBOLS_ALL lists
+# were removed as decision authorities (config-SSOT). To re-enable a symbol,
+# move it into symbols.trade_symbols in strategy_config.json.
+#   - LIVE entry/managed universe is resolved at run time in main_live() via
+#     live_gates.managed_universe(config + broker/pending state).
+#   - CONFIGURED_SYMBOLS (trade + watch) is the default for backtest/research
+#     helpers only; it is never the live entry authority.
 
 
 # ================ DATA FEED ================
@@ -4689,204 +4562,26 @@ def save_trades_csv(symbol, trades):
 
 
 # ================ PAPER TRADE STATE ================
-# Schema for the paper-trade state file. Every top-level key maps to the
-# Python type it must hold; all current keys are per-symbol dicts:
-#   pending_orders               queued entries awaiting next-candle fill
-#   last_processed_candle_time   last 1h bar processed per symbol (cooldown tick guard)
-#   cooldown_remaining           post-exit cooldown bars remaining per symbol
-#   buy_reset / sell_reset       direction re-arm flags per symbol
-#   last_submitted_bar_time      dedup guard: last bar an order was submitted on
-#   last_client_order_id         last client_order_id submitted per symbol
-#   daily_guard                  {date, start_equity} for the daily drawdown kill switch
-#   last_safety_stop_order_id    id of the most recent safety stop per symbol
-#   active_tp_price              at-signal TP for legacy stop-only positions
-# Extend this dict in lockstep with any new state key so load-time
-# validation keeps protecting it.
-_PAPER_STATE_SCHEMA = {
-    "pending_orders": dict,
-    "last_processed_candle_time": dict,
-    "cooldown_remaining": dict,
-    "buy_reset": dict,
-    "sell_reset": dict,
-    "last_submitted_bar_time": dict,
-    "last_client_order_id": dict,
-    "daily_guard": dict,
-    "last_safety_stop_order_id": dict,
-    "active_tp_price": dict,
-}
+# Paper-trade local-state loader/saver + schema owner extracted to
+# state/paper_state.py (decomposition Stage 4). _PAPER_STATE_SCHEMA remains the
+# authoritative schema there, and the fail-closed behavior (untrusted unreadable
+# loads block new entries and are never saved; corrupt JSON / wrong-root-type is
+# backed up before any overwrite) is preserved verbatim. PAPER_TRADE_STATE_FILE
+# moved with it. Re-exported here so all internal call sites,
+# verify_project_stage.py, and external importers keep working unchanged.
+from state.paper_state import (  # noqa: E402  (re-export; keep names on this module)
+    load_paper_trade_state,
+    save_paper_trade_state,
+    queue_pending_paper_order,
+    state_is_trusted,
+    _default_paper_state,
+    _ensure_paper_state_defaults,
+    _backup_corrupt_state,
+    _PAPER_STATE_SCHEMA,
+    _STATE_TRUSTED_KEY,
+    PAPER_TRADE_STATE_FILE,
+)
 
-
-def _default_paper_state():
-    """A fresh, schema-valid state with every key at its empty default."""
-    return {key: typ() for key, typ in _PAPER_STATE_SCHEMA.items()}
-
-
-def _backup_corrupt_state(path):
-    """Copy a corrupt/invalid state file to a timestamped .corrupt backup.
-
-    Returns the backup path, or None if the backup itself failed. Never
-    raises — a failed backup must not block the trading run. The original
-    file is COPIED (not moved) so it survives until the next successful
-    atomic save overwrites it.
-    """
-    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup = f"{path}.corrupt.{ts}"
-    try:
-        with open(path, "rb") as src, open(backup, "wb") as dst:
-            dst.write(src.read())
-        return backup
-    except OSError as e:
-        print(f"[STATE] corrupt-state backup failed: {type(e).__name__}:{e}")
-        return None
-
-
-def _ensure_paper_state_defaults(state):
-    """Validate + repair a loaded state IN PLACE and return it.
-
-    - drops the legacy ``balance`` key (unchanged behavior)
-    - adds any missing key at its default (unchanged behavior)
-    - NEW: coerces a present-but-wrong-typed key back to its default and
-      logs the repair, so a parseable-but-corrupt file can't feed e.g. a
-      list where downstream code expects a dict.
-    """
-    if not isinstance(state, dict):
-        # Defense-in-depth: load() backs up + diverts non-dict roots before
-        # we get here, but guard anyway so a non-dict can never reach the
-        # .pop/.setdefault below and raise AttributeError.
-        print(f"[STATE] root_not_object type={type(state).__name__}; using default state")
-        return _default_paper_state()
-
-    state.pop("balance", None)
-
-    repaired = []
-    for key, typ in _PAPER_STATE_SCHEMA.items():
-        if key not in state:
-            state[key] = typ()
-        elif not isinstance(state[key], typ):
-            repaired.append(f"{key}({type(state[key]).__name__}->{typ.__name__})")
-            state[key] = typ()
-
-    if repaired:
-        print(f"[STATE] schema_repaired keys={repaired}")
-
-    return state
-
-
-# Sentinel marking an in-memory state that could NOT be trusted because the
-# on-disk file was unreadable (locked / IO / bad encoding) rather than
-# missing or corrupt. A degraded state is FAIL-CLOSED for new entries: had
-# we trusted the empty defaults, every symbol's buy_reset/sell_reset would
-# read armed (.get default True) and cooldown_remaining would read 0, so the
-# bot could open entries it had previously suppressed. It is also NOT saved,
-# so a possibly-intact file is never overwritten with empty defaults.
-# Protective stops, flatten, and exits are unaffected — those read broker
-# state, not this file. The sentinel is transient: it is never written to
-# disk because untrusted states are never saved, and trusted states never
-# carry it.
-_STATE_TRUSTED_KEY = "_state_trusted"
-
-
-def state_is_trusted(state):
-    """True unless the state was explicitly marked untrusted at load time."""
-    return bool(isinstance(state, dict) and state.get(_STATE_TRUSTED_KEY, True))
-
-
-def load_paper_trade_state():
-    if not os.path.exists(PAPER_TRADE_STATE_FILE):
-        print(f"[STATE] no state file at {PAPER_TRADE_STATE_FILE}; creating default state")
-        return _default_paper_state()
-
-    try:
-        with open(PAPER_TRADE_STATE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, UnicodeDecodeError) as e:
-        # Unreadable (permissions / IO / bad encoding). Do NOT back up or
-        # clobber — the file may be intact and merely locked. Degrade to
-        # in-memory defaults but mark them UNTRUSTED: new entries are blocked
-        # and the state is not saved this run, so the on-disk file is left
-        # untouched for a later run to read.
-        print(
-            f"[STATE] state_untrusted: unreadable ({type(e).__name__}:{e}); "
-            f"new entries blocked, on-disk file NOT overwritten this run"
-        )
-        st = _default_paper_state()
-        st[_STATE_TRUSTED_KEY] = False
-        return st
-    except json.JSONDecodeError as e:
-        # Corrupt JSON: preserve the bad file under a timestamped backup
-        # BEFORE the next save overwrites it, then start from defaults so
-        # the run can proceed.
-        backup = _backup_corrupt_state(PAPER_TRADE_STATE_FILE)
-        print(
-            f"[STATE] corrupt JSON at line {e.lineno} col {e.colno}: {e.msg}; "
-            f"backed up -> {backup}; using default state"
-        )
-        return _default_paper_state()
-
-    if not isinstance(data, dict):
-        # Valid JSON but wrong root type (list / string / number / null).
-        backup = _backup_corrupt_state(PAPER_TRADE_STATE_FILE)
-        print(
-            f"[STATE] root_not_object type={type(data).__name__}; "
-            f"backed up -> {backup}; using default state"
-        )
-        return _default_paper_state()
-
-    return _ensure_paper_state_defaults(data)
-
-
-def save_paper_trade_state(state):
-    # Never persist a state that was loaded from an unreadable file: doing so
-    # would overwrite the (possibly intact) on-disk file with empty defaults.
-    if not state_is_trusted(state):
-        print("[STATE] state_untrusted; skipping save to preserve the on-disk state file")
-        return
-
-    tmp = PAPER_TRADE_STATE_FILE + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-            # Durability: flush Python + OS buffers to disk before the
-            # rename, so a crash between write and replace can't leave a
-            # truncated tmp that a future change might pick up.
-            f.flush()
-            os.fsync(f.fileno())
-        # Atomic publish: os.replace is atomic on the same filesystem, so a
-        # reader never observes a half-written state file.
-        os.replace(tmp, PAPER_TRADE_STATE_FILE)
-    except Exception as e:
-        print(f"[DATA] paper_state_write_failed error={type(e).__name__}:{e}")
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-
-def queue_pending_paper_order(state, symbol, setup, signal_time):
-    metadata = setup.get("metadata", {}) or {}
-    state["pending_orders"][symbol] = {
-        "direction": setup["direction"],
-        "signal_date": signal_time,
-        "atr_at_signal": setup["atr"],
-        "modeled_entry": setup["entry"],
-        "setup_rank": setup.get("setup_rank", ""),
-        # Stage 4A: persist entry-time metadata so it survives the state
-        # round-trip and can be carried onto ORDER_SUBMITTED at fill time.
-        "metadata": metadata,
-    }
-
-    append_execution_journal(
-        "PENDING_QUEUED",
-        symbol,
-        direction=setup["direction"],
-        status="queued",
-        entry=setup["entry"],
-        sl=setup["sl"],
-        tp=setup["tp"],
-        qty=setup["position_size"],
-        risk_amount=setup["risk_dollars"],
-        reason=f"setup_rank={setup.get('setup_rank', '')}",
-        **_metadata_journal_kwargs(metadata),
-    )
 
 def fill_pending_paper_order(state, symbol, candle):
     if EMERGENCY_STOP:
@@ -5525,15 +5220,17 @@ def main():
                 "(override only with ALLOW_YFINANCE_EXECUTION_DATA=True for debug)."
             )
 
-    # Active vs managed universes.
-    #   entry_symbols: BATCH_SYMBOLS — gates NEW signal queueing / pending fills.
-    #   managed_symbols: BATCH_SYMBOLS UNION any symbol that still holds an
-    #     open Alpaca position or working order. Inactive symbols (e.g. a
-    #     deprecated AAPL still holding a real position) MUST stay in the
-    #     protection / TP-manager / reconciliation / run-summary path until
-    #     they go flat. They MUST NOT receive new entries.
-    entry_symbols = set(BATCH_SYMBOLS)
-
+    # Active vs managed universes — sourced from strategy_config.json (single
+    # source of truth) and resolved fail-closed by live_gates.managed_universe:
+    #   entry_symbols:   config trade_symbols — the ONLY symbols eligible for
+    #                    NEW signal queueing / pending fills (per-symbol
+    #                    readiness / rank / risk gates still apply downstream).
+    #   watch_symbols:   config watch_symbols — evaluated/logged, never entered.
+    #   managed_symbols: entry ∪ watch ∪ any symbol that still holds an open
+    #     Alpaca position / working order or a local pending order. Disabled or
+    #     deprecated symbols (e.g. an AAPL still holding a real position) MUST
+    #     stay in the protection / TP-manager / reconciliation / run-summary
+    #     path until they go flat. They MUST NOT receive new entries.
     state = load_paper_trade_state()
 
     symbols_with_open_alpaca_positions = set()
@@ -5559,12 +5256,15 @@ def main():
 
     symbols_with_pending_paper_orders = set(state.get("pending_orders", {}).keys())
 
-    managed_symbols = sorted(
-        set(BATCH_SYMBOLS)
-        | symbols_with_open_alpaca_positions
-        | symbols_with_open_alpaca_orders
-        | symbols_with_pending_paper_orders
+    _universe = live_gates.managed_universe(
+        _CFG,
+        broker_positions=symbols_with_open_alpaca_positions,
+        broker_orders=symbols_with_open_alpaca_orders,
+        pending_orders=symbols_with_pending_paper_orders,
     )
+    entry_symbols = set(_universe["entry_symbols"])
+    watch_symbols = set(_universe["watch_symbols"])
+    managed_symbols = _universe["managed_symbols"]
 
     manage_only = [s for s in managed_symbols if s not in entry_symbols]
     if manage_only:
@@ -5574,10 +5274,11 @@ def main():
         )
 
     # Drop any paper-pending entry queued for a symbol that is no longer in
-    # BATCH_SYMBOLS. The pending represents a NEW trade entry; inactive
-    # symbols must not receive new submissions, so the queued entry is
-    # discarded here. Existing Alpaca positions/orders on the same symbol
-    # are unaffected and continue to be safety-managed below.
+    # the config trade_symbols (entry) allowlist. The pending represents a NEW
+    # trade entry; watch/disabled/absent symbols must not receive new
+    # submissions, so the queued entry is discarded here. Existing Alpaca
+    # positions/orders on the same symbol are unaffected and continue to be
+    # safety-managed below.
     orphaned_pending = [
         s for s in list(state.get("pending_orders", {}).keys())
         if s not in entry_symbols
@@ -5586,7 +5287,7 @@ def main():
         po = state["pending_orders"].pop(s, None)
         if po is not None:
             print(
-                f"[INACTIVE PENDING DROP] {s} not in BATCH_SYMBOLS; "
+                f"[INACTIVE PENDING DROP] {s} not in trade_symbols (config); "
                 f"discarding queued paper {po.get('direction')} signal_time={po.get('signal_date')}"
             )
 
@@ -6017,8 +5718,9 @@ def main():
 
         is_entry_symbol = symbol in entry_symbols
         if not is_entry_symbol:
+            _why = "watch-only" if symbol in watch_symbols else "not in trade_symbols"
             print(
-                f"[MANAGE-ONLY] {symbol} not in BATCH_SYMBOLS; "
+                f"[MANAGE-ONLY] {symbol} {_why} (config); "
                 f"protection/TP only, no new entries / no pending fills"
             )
 
@@ -6309,6 +6011,7 @@ def main():
             execution_status=_exec_status,
             block_reason=_block_reason,
             pending_exists=_pending_exists,
+            watch_only=(not is_entry_symbol and symbol in watch_symbols),
         )
         append_signal_journal(
             symbol, candles, ema50s, ema200s, rsis, atrs, setup,
@@ -6435,7 +6138,7 @@ def main():
 def main_backtest():
     summary_rows = []
 
-    for symbol in BATCH_SYMBOLS:
+    for symbol in CONFIGURED_SYMBOLS:
         print(f"\nRunning 1h BACKTEST for: {symbol}")
 
         candles = fetch_candles(symbol, source="yfinance")
@@ -6550,7 +6253,7 @@ def run_comparison_backtest(symbols=None, show_charts=False):
     unaffected. Returns a dict {mode: {symbol: metrics}}.
     """
     global ENTRY_MODE
-    syms = list(symbols) if symbols is not None else list(BATCH_SYMBOLS)
+    syms = list(symbols) if symbols is not None else list(CONFIGURED_SYMBOLS)
     saved_mode = ENTRY_MODE
     results = {}
     try:
@@ -6625,7 +6328,7 @@ def print_comparison_table(results, symbols):
         )
 
 def show_best_symbols_table(symbols=None):
-    syms = symbols if symbols is not None else BATCH_SYMBOLS
+    syms = symbols if symbols is not None else CONFIGURED_SYMBOLS
     rows = []
 
     for symbol in syms:

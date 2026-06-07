@@ -137,3 +137,24 @@ RSI_SELL_LOW = _cfg("filters", "rsi_sell_low", 25.0)
 RSI_SELL_HIGH = _cfg("filters", "rsi_sell_high", 70.0)
 EARLY_EXIT_RSI_BUY = _cfg("filters", "early_exit_rsi_buy", -1)
 EARLY_EXIT_RSI_SELL = _cfg("filters", "early_exit_rsi_sell", 999)
+
+# ---- trading universe (symbols) ------------------------------------------
+# Single source of truth for the trading universe. Resolved (disjoint,
+# fail-closed) by live_gates from strategy_config.json -> symbols{}. The
+# hardcoded BATCH_SYMBOLS / BATCH_SYMBOLS_INACTIVE / BATCH_SYMBOLS_ALL lists in
+# stock_bot_1h.py were removed as decision authorities in favor of these.
+#   TRADE_SYMBOLS    -- eligible for NEW entries (per-symbol readiness/rank/
+#                       risk gates still apply; eligibility != permission)
+#   WATCH_SYMBOLS    -- evaluated/logged only, never new entries
+#   DISABLED_SYMBOLS -- skipped unless live broker/pending state needs managing
+# An absent symbol is in none of these (fail closed): never an entry/watch
+# candidate; only managed if it carries real broker/pending state.
+_UNIVERSE = live_gates.resolve_universe(_CFG)
+TRADE_SYMBOLS = _UNIVERSE["trade"]
+WATCH_SYMBOLS = _UNIVERSE["watch"]
+DISABLED_SYMBOLS = _UNIVERSE["disabled"]
+# Default evaluated universe for backtest/research helpers ONLY (trade + watch).
+# The LIVE managed set is resolved at run time from config + broker/pending
+# state via live_gates.managed_universe(); this constant is never the live
+# entry authority.
+CONFIGURED_SYMBOLS = sorted(set(TRADE_SYMBOLS) | set(WATCH_SYMBOLS))
