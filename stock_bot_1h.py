@@ -6,25 +6,78 @@ fills happen at the NEXT candle open with a slippage buffer, and same-candle
 reprocessing is blocked by state. The only intentional difference vs the daily
 version is the bar duration; the strategy filters/risk model are unchanged.
 """
-from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import (
-    MarketOrderRequest, LimitOrderRequest, StopOrderRequest,
-    GetOrdersRequest, TakeProfitRequest, StopLossRequest,
-)
-from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus, OrderClass
-from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
-from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
-from alpaca.data.enums import Adjustment, DataFeed
+# ---- import-safety: the Alpaca SDK is loaded lazily --------------------------
+# Importing this module must NOT require alpaca-py, credentials, or a network
+# connection: verify_*.py and the offline analytics pipeline import it in clean
+# environments. The Alpaca SDK classes are therefore imported on first use via
+# _trading_sdk() (mirroring execution/orders.py's _sdk()), and a module-level
+# __getattr__ (PEP 562) re-exposes them as attributes of this module so runtime
+# callers such as orchestration/safety_flow.py's `_b.OrderSide` keep working
+# unchanged. Missing alpaca-py fails closed: accessing a broker class or calling
+# a broker function raises ModuleNotFoundError rather than trading blind.
+# (yfinance is imported lazily inside data/providers.py; it is not needed here.)
 import csv
 import json
 import math
 import os
 import time
-import yfinance as yf
 import datetime
 import live_gates  # pure, broker-free gate + trading-mode engine (config-driven)
 import signal_status as signal_status_mod  # pure final-decision classifier for latest_signal
+
+
+# Alpaca SDK class names this module constructs at runtime or re-exposes for
+# runtime callers. Kept as a tuple so _trading_sdk() and __getattr__ agree.
+_ALPACA_SDK_NAMES = (
+    "TradingClient",
+    "MarketOrderRequest", "LimitOrderRequest", "StopOrderRequest",
+    "GetOrdersRequest", "TakeProfitRequest", "StopLossRequest",
+    "OrderSide", "TimeInForce", "QueryOrderStatus", "OrderClass",
+    "StockHistoricalDataClient", "StockBarsRequest",
+    "TimeFrame", "TimeFrameUnit", "Adjustment", "DataFeed",
+)
+_ALPACA_SDK_CACHE = None
+
+
+def _trading_sdk():
+    """Lazily import + cache the Alpaca SDK classes used by this module.
+
+    Import-safe: importing stock_bot_1h never triggers this. Fail-closed: if
+    alpaca-py is not installed, the imports below raise ModuleNotFoundError, so
+    no broker code path can run blind.
+    """
+    global _ALPACA_SDK_CACHE
+    if _ALPACA_SDK_CACHE is None:
+        from alpaca.trading.client import TradingClient
+        from alpaca.trading.requests import (
+            MarketOrderRequest, LimitOrderRequest, StopOrderRequest,
+            GetOrdersRequest, TakeProfitRequest, StopLossRequest,
+        )
+        from alpaca.trading.enums import (
+            OrderSide, TimeInForce, QueryOrderStatus, OrderClass,
+        )
+        from alpaca.data.historical import StockHistoricalDataClient
+        from alpaca.data.requests import StockBarsRequest
+        from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+        from alpaca.data.enums import Adjustment, DataFeed
+        _ns = dict(locals())
+        _ALPACA_SDK_CACHE = type(
+            "_AlpacaSDK", (), {name: _ns[name] for name in _ALPACA_SDK_NAMES}
+        )
+    return _ALPACA_SDK_CACHE
+
+
+def __getattr__(name):
+    """PEP 562 lazy module attribute hook.
+
+    Re-exposes the Alpaca SDK classes as attributes of this module (e.g.
+    ``stock_bot_1h.OrderSide``) without importing alpaca-py at module import
+    time. Unknown non-SDK attributes raise AttributeError as usual; a missing
+    alpaca-py surfaces as ModuleNotFoundError (fail-closed).
+    """
+    if name in _ALPACA_SDK_NAMES:
+        return getattr(_trading_sdk(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---- config seam (Stage 0 extraction) ------------------------------------
 # strategy_config.json loading, the _cfg accessor, the parsed _CFG dict, and
@@ -489,7 +542,9 @@ def get_trading_client():
                 "Alpaca credentials missing: set ALPACA_API_KEY and "
                 "ALPACA_API_SECRET environment variables."
             )
-        _trading_client = TradingClient(ALPACA_API_KEY, ALPACA_API_SECRET, paper=ALPACA_PAPER)
+        _trading_client = _trading_sdk().TradingClient(
+            ALPACA_API_KEY, ALPACA_API_SECRET, paper=ALPACA_PAPER
+        )
     return _trading_client
 
 
@@ -526,7 +581,8 @@ def has_open_position(symbol):
 
 def has_open_order(symbol):
     try:
-        req = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol])
+        s = _trading_sdk()
+        req = s.GetOrdersRequest(status=s.QueryOrderStatus.OPEN, symbols=[symbol])
         orders = list(get_trading_client().get_orders(filter=req))
     except Exception as e:
         print(f"[ALPACA] get_orders failed: {type(e).__name__}:{e}")
@@ -556,7 +612,8 @@ def get_open_position(symbol):
 def get_open_orders(symbol):
     """Return list of Alpaca open orders for symbol (empty list on lookup failure)."""
     try:
-        req = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol])
+        s = _trading_sdk()
+        req = s.GetOrdersRequest(status=s.QueryOrderStatus.OPEN, symbols=[symbol])
         return list(get_trading_client().get_orders(filter=req))
     except Exception as e:
         print(f"[ALPACA] get_orders failed: {type(e).__name__}:{e}")
@@ -805,8 +862,9 @@ def print_alpaca_orders(symbol, orders):
 def get_recent_closed_orders(symbol, limit=20):
     """Recent non-OPEN orders for symbol (closed/filled/canceled), with bracket legs."""
     try:
-        req = GetOrdersRequest(
-            status=QueryOrderStatus.CLOSED,
+        s = _trading_sdk()
+        req = s.GetOrdersRequest(
+            status=s.QueryOrderStatus.CLOSED,
             symbols=[symbol],
             limit=limit,
             nested=True,
@@ -2754,8 +2812,9 @@ def main():
 
     symbols_with_open_alpaca_orders = set()
     try:
+        s = _trading_sdk()
         all_open_orders = list(get_trading_client().get_orders(
-            filter=GetOrdersRequest(status=QueryOrderStatus.OPEN)
+            filter=s.GetOrdersRequest(status=s.QueryOrderStatus.OPEN)
         ))
         for o in all_open_orders:
             sym = getattr(o, "symbol", None)

@@ -14,8 +14,8 @@ drift from reality.
 - **B-tier disabled** — `b_tier_trade_enabled=false`; B-tier setups are
   signal-tracked only and can never become executable.
 - **risk_per_trade=0.005** (0.5% of equity per trade).
-- **stock_bot_1h.py line count: 3868**
-- **verify scripts: 26** (`verify_*.py` in the repo root).
+- **stock_bot_1h.py line count: 3927**
+- **verify scripts: 27** (`verify_*.py` in the repo root).
 
 These are not aspirational targets — they are the values currently in
 `strategy_config.json` and the repo. If you change the config or the file, update
