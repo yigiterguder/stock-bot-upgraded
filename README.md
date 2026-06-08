@@ -11,15 +11,35 @@ analytics/readiness pipeline.
 
 ## Layout
 
+The monolith has been decomposed into focused, import-safe packages (see
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md) for the full status snapshot).
+
 | Path | Responsibility |
 |------|----------------|
-| `stock_bot_1h.py` | strategy loop, data, protection/reconciliation, run summary |
+| `stock_bot_1h.py` | run loop + entrypoints; re-exports the extracted layers |
 | `bot_config.py` | single source of truth for `strategy_config.json` (config seam) |
 | `live_gates.py` | pure, broker-free trading-mode + readiness + symbol-universe gates |
-| `execution/orders.py` | Alpaca order submission (market / bracket / stop) — lazy SDK |
+| `signal_status.py` | pure final-decision classifier for `latest_signal` |
+| `data/` | market-data providers, on-disk cache, dataframe validation |
+| `strategy/` | indicators, signal generation, setup ranking |
+| `risk/` | position sizing, exposure / account-state caps |
+| `execution/` | Alpaca order submission (market / bracket / stop) + protection/reconciliation — lazy SDK |
+| `orchestration/` | run-loop helpers (entry flow, safety flow, per-symbol flow) |
 | `state/` | on-disk artifact writers (journal, latest_signal, paper_state) |
 | `analysis/` | offline analytics, MAE/MFE, live-readiness report (`run_analysis.py`) |
 | `strategy_config.json` | tunable parameters + trading universe (`trade`/`watch`/`disabled` symbols) |
+
+## Safe operation
+
+1. **`python stock_bot_1h.py`** — run the paper bot (paper-only; **GO_LIVE=False**, **mode=paper**).
+2. **`python run_analysis.py`** — regenerate the readiness report (currently **LIVE BLOCKED**).
+3. **Run all `verify_*.py`** after any code change, before relying on the bot.
+
+Going live is not permitted until 100+ closed paper trades, positive expectancy
+R, profit factor ≥ 1.25, acceptable drawdown, a clean broker/local account with
+no unprotected positions or broker/local mismatch, a fresh readiness report, and
+all `verify_*.py` passing — and even then only with an explicit `go_live=true`.
+See [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 
 ## Install
 
