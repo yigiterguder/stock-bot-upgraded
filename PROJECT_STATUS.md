@@ -15,7 +15,7 @@ drift from reality.
   signal-tracked only and can never become executable.
 - **risk_per_trade=0.005** (0.5% of equity per trade).
 - **stock_bot_1h.py line count: 3927**
-- **verify scripts: 30** (`verify_*.py` in the repo root).
+- **verify scripts: 31** (`verify_*.py` in the repo root).
 
 These are not aspirational targets — they are the values currently in
 `strategy_config.json` and the repo. If you change the config or the file, update
