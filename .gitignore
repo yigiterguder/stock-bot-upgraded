@@ -37,3 +37,7 @@ execution_journal_*.csv
 
 # Test fixtures are an explicit exception: small, sanitized, committed on purpose
 !tests/fixtures/
+# AI relay runtime files
+ai_relay/tasks/
+ai_relay/logs/
+ai_relay/STOP.lock
