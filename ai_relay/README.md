@@ -125,6 +125,22 @@ python ai_relay/relay_operator.py show-pipeline   # print relay_pipeline_status.
 
 Each `show-*` command fails closed (non-zero exit) if its file is missing.
 
+### Release report (read-only)
+
+`release_report.py` writes a one-page snapshot of the subsystem state before a
+push or handoff → `ai_relay/tasks/release_report.md`. It reads local read-only
+git (status / log / ls-files) plus the relay task files and reports STOP.lock
+state, the verifier summary verdict, the latest pipeline status, recent commits,
+the tracked relay components, and a **push-ready: yes / no / unknown** field.
+
+```
+python ai_relay/release_report.py
+```
+
+The push-ready field is **informational only** — it never triggers a push, and
+missing optional inputs are shown explicitly rather than hidden. No model calls,
+no network, no API keys.
+
 ---
 
 ## Escalation behaviour: GREEN / YELLOW / RED
