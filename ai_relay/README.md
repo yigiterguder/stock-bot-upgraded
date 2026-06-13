@@ -182,6 +182,40 @@ prompt is anything other than an explicit GREEN/PROCEED continue-prompt
 (HOLD/ESCALATE/hard-stop). It only prints — it never runs Claude Code commands,
 edits files, or pushes.
 
+### Autonomous runner (actually drives Claude Code)
+
+`autonomous_runner.py` is the real automation step: it feeds the generated next
+prompt **back into the Claude Code CLI non-interactively**, then re-evaluates the
+repo, so you no longer copy/paste Claude ↔ ChatGPT by hand.
+
+```
+python ai_relay/autonomous_runner.py                     # DRY-RUN review, 1 iteration
+python ai_relay/autonomous_runner.py --max-iterations 3  # up to the hard cap (3)
+python ai_relay/autonomous_runner.py --real-review       # billed relay review (maps to --yes-real)
+```
+
+Per iteration it: checks the tree is clean and `STOP.lock` is absent → reads
+`claude_next_prompt.md` → feeds it to Claude Code (`claude --print/--prompt/-p`)
+→ runs all `verify_*.py`, `run_analysis.py`, the relay pipeline, and
+`relay_operator show-next` → then acts on the verdict.
+
+Safety:
+
+- **Capability-gated:** it inspects `claude --help` and **fails closed if no
+  non-interactive mode exists** — it never fakes automation.
+- **Bounded:** `--max-iterations` default 1, hard cap 3; never runs indefinitely.
+- **Cost-safe:** the review is DRY-RUN by default; `--real-review` is the only
+  billed path and maps to the pipeline's explicit `--yes-real` confirmation.
+- **Strict subprocess allowlist:** only the Claude non-interactive command, the
+  `verify_*.py` scripts, `run_analysis.py`, the `ai_relay` pipeline/operator, and
+  read-only `git status`/`diff`/`log`. It runs no arbitrary shell and **never
+  runs `git add`/`commit`/`push`** itself (any commit is made by Claude inside
+  its own run, per the prompt).
+- **Fail-closed** on a dirty/unexpected tree, a present `STOP.lock`, a failed
+  verifier/analysis, a missing/empty prompt, a missing Claude CLI, or an
+  unsupported non-interactive mode. **YELLOW** stops and asks you; **RED** or a
+  `STOP.lock` is a hard stop. It never pushes and never touches trading behaviour.
+
 ---
 
 ## Escalation behaviour: GREEN / YELLOW / RED
