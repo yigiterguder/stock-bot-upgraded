@@ -115,10 +115,12 @@ calls, uses no network, reads no API keys, and never writes, creates, or deletes
 any file (it never touches `STOP.lock`).
 
 ```
-python ai_relay/relay_operator.py status        # STOP.lock + task file presence + latest pipeline status
-python ai_relay/relay_operator.py show-next      # print claude_next_prompt.md
-python ai_relay/relay_operator.py show-review    # print chatgpt_review.md
-python ai_relay/relay_operator.py show-packet    # print review_packet.md
+python ai_relay/relay_operator.py status         # STOP.lock + task file presence + latest pipeline status
+python ai_relay/relay_operator.py show-next       # print claude_next_prompt.md
+python ai_relay/relay_operator.py show-review     # print chatgpt_review.md
+python ai_relay/relay_operator.py show-packet     # print review_packet.md
+python ai_relay/relay_operator.py show-action     # print relay_action_summary.md
+python ai_relay/relay_operator.py show-pipeline   # print relay_pipeline_status.md
 ```
 
 Each `show-*` command fails closed (non-zero exit) if its file is missing.

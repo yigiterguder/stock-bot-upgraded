@@ -51,6 +51,7 @@ _SYNTH = {
     op.REVIEW: "1. Classification: GREEN\n3. Local commit safe: yes\n",
     op.NEXT_PROMPT: "# Claude Code — Next Action\n\nContinue the next smallest GREEN task.\n",
     op.PIPELINE_STATUS: "# AI Relay — Pipeline Status\n\n**Overall: OK**\n",
+    op.ACTION_SUMMARY: "# AI Relay — Local Action Summary\n\n**Effective verdict: GREEN**\n",
 }
 
 
@@ -128,7 +129,7 @@ def test_status_reports_files_and_pipeline_status() -> None:
     with stop_lock_state(False):
         code, out = run(["status"])
     assert_true("[present] review_packet.md" in out, "status must show present task files")
-    assert_true("[missing] relay_action_summary.md" in out, "status must show missing task files")
+    assert_true("[missing] verifier_summary.md" in out, "status must show missing task files")
     assert_true("Overall: OK" in out, "status must print the pipeline status content")
     reset()
 
@@ -140,6 +141,8 @@ def test_show_commands_print_files() -> None:
         (["show-next"], "next smallest GREEN task"),
         (["show-review"], "Classification: GREEN"),
         (["show-packet"], "synthetic packet"),
+        (["show-action"], "Effective verdict: GREEN"),
+        (["show-pipeline"], "Overall: OK"),
     ):
         code, out = run(argv)
         assert_true(code == 0, f"{argv} should exit 0, got {code}")
@@ -149,7 +152,8 @@ def test_show_commands_print_files() -> None:
 
 def test_show_commands_fail_closed_when_missing() -> None:
     reset()  # no task files present
-    for argv in (["show-next"], ["show-review"], ["show-packet"]):
+    for argv in (["show-next"], ["show-review"], ["show-packet"],
+                 ["show-action"], ["show-pipeline"]):
         code, out = run(argv)
         assert_true(code not in (0, None), f"{argv} must fail closed when file missing, got {code}")
         assert_true("FAIL-CLOSED" in out, f"{argv} must print a fail-closed message")
@@ -189,7 +193,8 @@ def test_operator_writes_no_files() -> None:
         run(["show-next"])
         run(["show-review"])
         run(["show-packet"])
-        run(["show-next"])  # missing-file path is exercised elsewhere; here all exist
+        run(["show-action"])
+        run(["show-pipeline"])  # all files exist; missing-file path tested elsewhere
     after = sorted(p.name for p in TASKS.iterdir())
     assert_true(before == after, f"operator changed the tasks dir listing: {before} -> {after}")
     for p, mt in mtimes.items():
@@ -203,6 +208,12 @@ def test_missing_file_is_not_created() -> None:
     run(["show-next"])  # fails closed
     assert_true(not op.NEXT_PROMPT.exists(), "a failed show-* must not create the file")
     reset()
+
+
+def test_readme_documents_new_show_commands() -> None:
+    readme = (AI_RELAY / "README.md").read_text(encoding="utf-8")
+    for cmd in ("show-action", "show-pipeline"):
+        assert_true(cmd in readme, f"README must document the {cmd} operator command")
 
 
 def test_no_production_source_modified() -> None:
@@ -232,6 +243,7 @@ def main() -> None:
         test_no_api_keys_no_model_no_network_imports,
         test_operator_writes_no_files,
         test_missing_file_is_not_created,
+        test_readme_documents_new_show_commands,
         test_no_production_source_modified,
     ]
 

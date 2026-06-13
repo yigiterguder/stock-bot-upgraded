@@ -15,9 +15,11 @@ call and without mutating anything. It is strictly read-only:
 Commands:
   status        show whether STOP.lock exists, which task files exist, and the
                 latest relay_pipeline_status.md (if present)
-  show-next     print ai_relay/tasks/claude_next_prompt.md   (fail-closed if missing)
-  show-review   print ai_relay/tasks/chatgpt_review.md        (fail-closed if missing)
-  show-packet   print ai_relay/tasks/review_packet.md         (fail-closed if missing)
+  show-next     print ai_relay/tasks/claude_next_prompt.md     (fail-closed if missing)
+  show-review   print ai_relay/tasks/chatgpt_review.md          (fail-closed if missing)
+  show-packet   print ai_relay/tasks/review_packet.md           (fail-closed if missing)
+  show-action   print ai_relay/tasks/relay_action_summary.md    (fail-closed if missing)
+  show-pipeline print ai_relay/tasks/relay_pipeline_status.md   (fail-closed if missing)
 
 Run:  python ai_relay/relay_operator.py status
       python ai_relay/relay_operator.py show-next
@@ -121,6 +123,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("show-next", help="print ai_relay/tasks/claude_next_prompt.md")
     sub.add_parser("show-review", help="print ai_relay/tasks/chatgpt_review.md")
     sub.add_parser("show-packet", help="print ai_relay/tasks/review_packet.md")
+    sub.add_parser("show-action", help="print ai_relay/tasks/relay_action_summary.md")
+    sub.add_parser("show-pipeline", help="print ai_relay/tasks/relay_pipeline_status.md")
 
     args = parser.parse_args(argv)
 
@@ -132,6 +136,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         return show_file(REVIEW, "chatgpt_review.md")
     if args.command == "show-packet":
         return show_file(PACKET, "review_packet.md")
+    if args.command == "show-action":
+        return show_file(ACTION_SUMMARY, "relay_action_summary.md")
+    if args.command == "show-pipeline":
+        return show_file(PIPELINE_STATUS, "relay_pipeline_status.md")
 
     # argparse(required=True) prevents this; fail closed defensively.
     fail_closed(f"unknown command: {args.command!r}")
