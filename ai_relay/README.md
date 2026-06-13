@@ -1,0 +1,182 @@
+# AI Relay — Operator Runbook
+
+A local, fail-closed bridge that lets **Claude Code** (the implementer) hand a
+change off to an **OpenAI** reviewer and get back a structured GREEN / YELLOW /
+RED verdict — without ever touching the trading runtime.
+
+This runbook explains how to run the relay safely. It is operator documentation
+only; it changes no trading, config, risk, order, broker, live, account-mode, or
+readiness behaviour.
+
+---
+
+## What the relay is (and is not)
+
+- **Claude Code stays the implementer.** It writes the local changes. The relay
+  never lets a model edit the repo.
+- **OpenAI is only a reviewer.** It receives a read-only packet and replies with
+  a verdict and concise next action. It is reached **only** through
+  `ai_relay/openai_review.py`, and **only** in real (non-dry-run) mode.
+- **Anthropic is never called by the relay.** No Anthropic API key is read or
+  required by any relay component.
+
+### Claude Code Pro vs. Anthropic API — they are separate
+
+The Claude Code CLI you are using runs under your **Claude Code Pro
+subscription**. That is **separate** from **Anthropic API** billing. The relay
+does **not** use the Anthropic API at all — it makes no Anthropic calls and reads
+no Anthropic key. The only paid external call the relay can make is to **OpenAI**,
+in real mode (see below).
+
+---
+
+## Components and intended workflow
+
+The relay is a chain of small local tools. Each writes exactly one output under
+`ai_relay/tasks/` (a gitignored runtime directory).
+
+1. **Claude Code implements** the local changes in the working tree.
+2. **`verifier_summary.py`** runs the local checks (`verify_*.py` +
+   `run_analysis.py`) and writes a PASS/FAIL summary
+   → `ai_relay/tasks/verifier_summary.md`.
+3. **`review_packet.py`** assembles a read-only packet (git status / diff /
+   recent commits + the verifier summary)
+   → `ai_relay/tasks/review_packet.md`.
+4. **`openai_review.py`** optionally sends that packet to OpenAI and writes the
+   reviewer's structured reply
+   → `ai_relay/tasks/chatgpt_review.md`.
+5. **`relay_consumer.py`** classifies the review locally with the escalation
+   policy and writes the action summary
+   → `ai_relay/tasks/relay_action_summary.md`.
+6. **`relay_pipeline.py`** runs the whole sequence (steps 2→5) in order and
+   writes a final status
+   → `ai_relay/tasks/relay_pipeline_status.md`.
+
+You normally just run the pipeline; the individual scripts exist for debugging a
+single step.
+
+---
+
+## Commands
+
+### Dry run (no API key, no network, free)
+
+```
+python ai_relay/relay_pipeline.py --dry-run
+```
+
+Proves the full flow end-to-end. No OpenAI call is made; the review step returns
+a canned, benign reply. Use this to confirm the chain works before spending any
+API credit.
+
+### Real OpenAI review (uses OpenAI API credit)
+
+```
+python ai_relay/relay_pipeline.py
+```
+
+Real mode **calls the OpenAI API and consumes OpenAI API credit**. It requires
+`OPENAI_API_KEY` to be present in the environment and fails closed if it is
+missing. It still never calls Anthropic.
+
+You can run a single step directly, e.g.:
+
+```
+python ai_relay/verifier_summary.py
+python ai_relay/review_packet.py
+python ai_relay/openai_review.py --dry-run      # or without --dry-run for real
+python ai_relay/relay_consumer.py
+```
+
+---
+
+## Escalation behaviour: GREEN / YELLOW / RED
+
+The consumer reconciles **two** signals: the reviewer's own stated verdict and
+the local deterministic `escalation_policy` run over any paths/markers the review
+references. The **effective verdict is the worst of the two**, and it is
+**fail-closed**: an unparseable reviewer verdict is treated as YELLOW (never
+silently GREEN), and a risky path or suspicious marker can only raise severity,
+never lower it. A GREEN-vs-RED disagreement is surfaced as a `MISMATCH` note.
+
+| Verdict | Meaning | Recommended action |
+|---------|---------|--------------------|
+| **GREEN** | Reviewer and local policy agree the change is safe | **PROCEED** — local commit is safe |
+| **YELLOW** | Production-touching or unconfirmed change | **HOLD** — human review before any commit |
+| **RED** | Config / risk / live / order / broker / readiness / secret / push risk | **ESCALATE** — do **not** commit; human approval required |
+
+The effective verdict and recommended action appear both in the terminal summary
+and in `ai_relay/tasks/relay_pipeline_status.md`.
+
+### Pushing requires explicit user approval
+
+The relay **never pushes**. No `git push` happens automatically, and you should
+**not push without explicit user approval**, regardless of a GREEN verdict. A
+GREEN verdict authorises at most a *local* commit; pushing is a separate,
+human-approved decision.
+
+---
+
+## Runtime files (all gitignored)
+
+Everything the relay produces at runtime stays out of version control. The
+following paths are gitignored:
+
+- `ai_relay/tasks/` — all step outputs:
+  - `verifier_summary.md`
+  - `review_packet.md`
+  - `chatgpt_review.md`
+  - `relay_action_summary.md`
+  - `relay_pipeline_status.md`
+- `ai_relay/logs/` — e.g. `audit_log.md`
+- `ai_relay/STOP.lock` — the safety stop sentinel
+
+Never commit these; they are regenerated on each run.
+
+---
+
+## Recovery
+
+### A `STOP.lock` exists
+
+`ai_relay/safety_guard.py` writes `ai_relay/STOP.lock` (and an entry in
+`ai_relay/logs/audit_log.md`) when it detects a blocked pattern in handed-off
+content — for example a live-mode flag, an order-submit call, a config/risk edit,
+or secret handling. While the lock exists, the relay refuses to run (human
+approval required).
+
+To recover:
+
+1. Read `ai_relay/logs/audit_log.md` and the named hits to understand **why** it
+   stopped.
+2. Confirm the underlying change is actually safe (or fix it).
+3. Only then delete the lock:
+   ```
+   python -c "import pathlib; pathlib.Path('ai_relay/STOP.lock').unlink(missing_ok=True)"
+   ```
+   Delete `STOP.lock` **only after** a human review — never as a reflex to make
+   the pipeline run.
+
+### A pipeline run failed
+
+The pipeline is fail-closed and stops at the **first** failing step; later steps
+do not run. To recover:
+
+1. Read `ai_relay/tasks/relay_pipeline_status.md` (or the terminal summary) to
+   see which step failed.
+2. Fix the root cause:
+   - **verifier_summary FAIL** → open `ai_relay/tasks/verifier_summary.md`, find
+     the named failing `verify_*.py`, and fix it. Re-run the full
+     `verify_*.py` suite to confirm green.
+   - **review_packet missing** → ensure you are inside the git repo and that git
+     queries succeed.
+   - **openai_review fail-closed** → usually a missing `review_packet.md` (run
+     the earlier steps first) or, in real mode, a missing `OPENAI_API_KEY`.
+   - **relay_consumer fail-closed** → usually a missing/empty
+     `chatgpt_review.md`.
+3. Re-run `python ai_relay/relay_pipeline.py --dry-run` to confirm the chain is
+   healthy before spending API credit.
+
+Never bypass a failed step by editing trading config, risk, live, order, broker,
+or readiness behaviour. If a RED verdict or a `STOP.lock` blocks you, escalate to
+a human instead of relaxing a gate.
