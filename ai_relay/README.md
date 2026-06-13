@@ -121,6 +121,7 @@ python ai_relay/relay_operator.py show-review     # print chatgpt_review.md
 python ai_relay/relay_operator.py show-packet     # print review_packet.md
 python ai_relay/relay_operator.py show-action     # print relay_action_summary.md
 python ai_relay/relay_operator.py show-pipeline   # print relay_pipeline_status.md
+python ai_relay/relay_operator.py show-release    # print release_report.md
 ```
 
 Each `show-*` command fails closed (non-zero exit) if its file is missing.

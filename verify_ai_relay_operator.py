@@ -52,13 +52,14 @@ _SYNTH = {
     op.NEXT_PROMPT: "# Claude Code — Next Action\n\nContinue the next smallest GREEN task.\n",
     op.PIPELINE_STATUS: "# AI Relay — Pipeline Status\n\n**Overall: OK**\n",
     op.ACTION_SUMMARY: "# AI Relay — Local Action Summary\n\n**Effective verdict: GREEN**\n",
+    op.RELEASE_REPORT: "# AI Relay — Release Report\n\n**Push-ready: UNKNOWN**\n",
 }
 
 
 def reset() -> None:
     TASKS.mkdir(parents=True, exist_ok=True)
     for path in (op.PACKET, op.REVIEW, op.ACTION_SUMMARY, op.PIPELINE_STATUS,
-                 op.NEXT_PROMPT, op.VERIFIER_SUMMARY):
+                 op.NEXT_PROMPT, op.VERIFIER_SUMMARY, op.RELEASE_REPORT):
         path.unlink(missing_ok=True)
 
 
@@ -143,6 +144,7 @@ def test_show_commands_print_files() -> None:
         (["show-packet"], "synthetic packet"),
         (["show-action"], "Effective verdict: GREEN"),
         (["show-pipeline"], "Overall: OK"),
+        (["show-release"], "Push-ready: UNKNOWN"),
     ):
         code, out = run(argv)
         assert_true(code == 0, f"{argv} should exit 0, got {code}")
@@ -153,7 +155,7 @@ def test_show_commands_print_files() -> None:
 def test_show_commands_fail_closed_when_missing() -> None:
     reset()  # no task files present
     for argv in (["show-next"], ["show-review"], ["show-packet"],
-                 ["show-action"], ["show-pipeline"]):
+                 ["show-action"], ["show-pipeline"], ["show-release"]):
         code, out = run(argv)
         assert_true(code not in (0, None), f"{argv} must fail closed when file missing, got {code}")
         assert_true("FAIL-CLOSED" in out, f"{argv} must print a fail-closed message")
@@ -194,7 +196,8 @@ def test_operator_writes_no_files() -> None:
         run(["show-review"])
         run(["show-packet"])
         run(["show-action"])
-        run(["show-pipeline"])  # all files exist; missing-file path tested elsewhere
+        run(["show-pipeline"])
+        run(["show-release"])  # all files exist; missing-file path tested elsewhere
     after = sorted(p.name for p in TASKS.iterdir())
     assert_true(before == after, f"operator changed the tasks dir listing: {before} -> {after}")
     for p, mt in mtimes.items():
@@ -212,7 +215,7 @@ def test_missing_file_is_not_created() -> None:
 
 def test_readme_documents_new_show_commands() -> None:
     readme = (AI_RELAY / "README.md").read_text(encoding="utf-8")
-    for cmd in ("show-action", "show-pipeline"):
+    for cmd in ("show-action", "show-pipeline", "show-release"):
         assert_true(cmd in readme, f"README must document the {cmd} operator command")
 
 

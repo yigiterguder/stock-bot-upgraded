@@ -20,6 +20,7 @@ Commands:
   show-packet   print ai_relay/tasks/review_packet.md           (fail-closed if missing)
   show-action   print ai_relay/tasks/relay_action_summary.md    (fail-closed if missing)
   show-pipeline print ai_relay/tasks/relay_pipeline_status.md   (fail-closed if missing)
+  show-release  print ai_relay/tasks/release_report.md           (fail-closed if missing)
 
 Run:  python ai_relay/relay_operator.py status
       python ai_relay/relay_operator.py show-next
@@ -42,6 +43,7 @@ ACTION_SUMMARY = TASKS / "relay_action_summary.md"
 PIPELINE_STATUS = TASKS / "relay_pipeline_status.md"
 NEXT_PROMPT = TASKS / "claude_next_prompt.md"
 VERIFIER_SUMMARY = TASKS / "verifier_summary.md"
+RELEASE_REPORT = TASKS / "release_report.md"
 
 # Task files reported by `status`, in pipeline order.
 _KEY_TASK_FILES = [
@@ -125,6 +127,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("show-packet", help="print ai_relay/tasks/review_packet.md")
     sub.add_parser("show-action", help="print ai_relay/tasks/relay_action_summary.md")
     sub.add_parser("show-pipeline", help="print ai_relay/tasks/relay_pipeline_status.md")
+    sub.add_parser("show-release", help="print ai_relay/tasks/release_report.md")
 
     args = parser.parse_args(argv)
 
@@ -140,6 +143,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return show_file(ACTION_SUMMARY, "relay_action_summary.md")
     if args.command == "show-pipeline":
         return show_file(PIPELINE_STATUS, "relay_pipeline_status.md")
+    if args.command == "show-release":
+        return show_file(RELEASE_REPORT, "release_report.md")
 
     # argparse(required=True) prevents this; fail closed defensively.
     fail_closed(f"unknown command: {args.command!r}")
