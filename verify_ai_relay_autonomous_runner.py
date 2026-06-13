@@ -33,6 +33,12 @@ that the bounded autonomous runner is safe and fail-closed:
        * Claude rc=0 with no git change (no commit, clean tree) fails closed
        * Claude rc=0 with a real git change proceeds to verifiers/analysis/pipeline
        * Claude stdout/stderr are written under ai_relay/tasks/ and tailed on failure
+ 16. the changed-file policy is enforced before verifiers/analysis/pipeline:
+       * Allowed files: BOT_WORK_QUEUE.md + changed BOT_WORK_QUEUE.md proceeds
+       * Allowed files: BOT_WORK_QUEUE.md + changed PROJECT_STATUS.md fails closed
+       * a Forbidden: entry fails closed (and takes precedence over Allowed)
+       * a missing Allowed files section fails closed for non-runtime repo changes
+       * out-of-policy changes never reach the verifiers or the relay pipeline
 
 The Claude command and every other subprocess are mocked through
 autonomous_runner._raw_run, so nothing here spawns Claude, calls OpenAI, or hits
@@ -69,15 +75,23 @@ def assert_true(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+# The shared prompts declare an Allowed files: list so the changed-file policy is
+# satisfied by the default mocked change (BOT_WORK_QUEUE.md) and the tests can
+# exercise their intended verdict/no-op/env behaviour.
+_ALLOWED_SECTION = "\nAllowed files:\n- BOT_WORK_QUEUE.md\n"
+
 GREEN_PROMPT = (
     "# Claude Code — Next Action\n\nRelay verdict: GREEN — recommended action: PROCEED.\n"
     "## Instruction\nContinue with the next smallest GREEN task only.\n"
+    + _ALLOWED_SECTION
 )
 YELLOW_PROMPT = (
     "Relay verdict: YELLOW — recommended action: HOLD.\n## Instruction\nSTOP and ask the user.\n"
+    + _ALLOWED_SECTION
 )
 RED_PROMPT = (
     "Relay verdict: RED — recommended action: ESCALATE.\n## Instruction\nHARD STOP.\n"
+    + _ALLOWED_SECTION
 )
 
 # small mocked verifier list (keeps the loop fast; real discovery is patched out)
@@ -104,6 +118,7 @@ def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
                  claude_missing=False, claude_rc=0, verifier_rc=0, fail_verifier=None,
                  analysis_rc=0, pipeline_rc=0, shownext_rc=0, git_status="",
                  claude_makes_changes=True, claude_change_kind="commit",
+                 changed_paths=("BOT_WORK_QUEUE.md",),
                  claude_stdout="claude done", claude_stderr="", record=None,
                  claude_env_record=None):
     """Build a _raw_run replacement covering every allowlisted command.
@@ -132,15 +147,31 @@ def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
                 state["commits"] += 1            # Claude committed: HEAD advances
             return _cp(cmd, claude_rc, stdout=claude_stdout, stderr=claude_stderr)
         if c0 == "git":
-            if cmd[1] == "status":
-                # after a worktree-style edit the tree is dirty; otherwise it
-                # reflects the pre-Claude status param (clean for most tests).
+            sub = cmd[1]
+            if sub == "status":
+                # after a worktree-style edit the tree is dirty (the changed paths
+                # appear as ' M <path>'); otherwise it reflects the pre-Claude
+                # status param (clean for most tests).
                 if (state["claude_ran"] and claude_makes_changes
                         and claude_change_kind == "worktree"):
-                    return _cp(cmd, 0, stdout=" M some_edited_file.py\n")
+                    return _cp(cmd, 0, stdout="".join(f" M {p}\n" for p in changed_paths))
                 return _cp(cmd, 0, stdout=git_status)
-            if cmd[1] == "log":
+            if sub == "log":
                 return _cp(cmd, 0, stdout=f"sha{state['commits']}\n")
+            if sub == "diff":
+                # name-only changed-file listings used by the changed-file policy.
+                if not (state["claude_ran"] and claude_makes_changes):
+                    return _cp(cmd, 0, stdout="")
+                args = cmd[2:]
+                two_shas = sum(1 for a in args if a.startswith("sha")) >= 2
+                names = "".join(f"{p}\n" for p in changed_paths)
+                if claude_change_kind == "commit":
+                    # committed changes appear only in the before..after range diff
+                    return _cp(cmd, 0, stdout=names if two_shas else "")
+                # worktree: unstaged name-only diff only (not --cached / range)
+                if "--cached" in args or two_shas:
+                    return _cp(cmd, 0, stdout="")
+                return _cp(cmd, 0, stdout=names)
             return _cp(cmd, 0, stdout="")
         if ar._is_python(c0):
             base = os.path.basename(cmd[1]) if len(cmd) > 1 else ""
@@ -212,6 +243,11 @@ def _claude_cmds(record):
 def _pipeline_cmds(record):
     return [c for c in record if ar._is_python(c[0]) and len(c) > 1
             and os.path.basename(c[1]) == "relay_pipeline.py"]
+
+
+def _verifier_cmds(record):
+    return [c for c in record if ar._is_python(c[0]) and len(c) > 1
+            and os.path.basename(c[1]).startswith("verify_")]
 
 
 # --------------------------------------------------------------------------- #
@@ -607,8 +643,8 @@ def test_real_change_proceeds_to_pipeline() -> None:
     code, out = run_main([], make_raw_run(claude_change_kind="worktree", record=rec))
     assert_true(code == 0, f"a real worktree change should proceed, got {code}")
     assert_true(_pipeline_cmds(rec), "the relay pipeline must run after a real change")
-    assert_true("proceeding to re-evaluation" in out.lower(),
-                "the runner must announce it is proceeding after real changes")
+    assert_true("running verifiers" in out.lower(),
+                "the runner must announce it is re-evaluating after real changes")
     reset()
 
 
@@ -723,6 +759,94 @@ def test_non_claude_commands_keep_full_env() -> None:
     reset()
 
 
+# --------------------------------------------------------------------------- #
+# changed-file policy enforcement (Allowed files: / Forbidden:)
+# --------------------------------------------------------------------------- #
+_GREEN_NO_ALLOWED = (
+    "Relay verdict: GREEN — recommended action: PROCEED.\n## Instruction\nGo.\n"
+)
+
+
+def test_policy_allowed_file_passes() -> None:
+    # Allowed files: BOT_WORK_QUEUE.md  +  changed BOT_WORK_QUEUE.md  -> proceeds
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main([], make_raw_run(changed_paths=("BOT_WORK_QUEUE.md",), record=rec))
+    assert_true(code == 0, f"an allowed changed file should proceed, got {code}")
+    assert_true(_pipeline_cmds(rec), "the relay pipeline must run for an allowed change")
+    assert_true("within the allowed files list" in out.lower(),
+                "the policy must confirm the change is allowed")
+    reset()
+
+
+def test_policy_unexpected_file_fails_before_verifiers() -> None:
+    # Allowed files: BOT_WORK_QUEUE.md  +  changed PROJECT_STATUS.md  -> fail closed
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main([], make_raw_run(changed_paths=("PROJECT_STATUS.md",), record=rec))
+    assert_true(code not in (0, None), f"an unexpected changed file must fail closed, got {code}")
+    assert_true("project_status.md" in out.lower(), "the offending file must be named")
+    assert_true("allowed files" in out.lower(), "the violation must cite the Allowed files policy")
+    assert_true(_verifier_cmds(rec) == [], "verifiers must NOT run after a policy violation")
+    assert_true(_pipeline_cmds(rec) == [], "the relay pipeline must NOT run after a policy violation")
+    reset()
+
+
+def test_policy_multiple_unexpected_files_all_reported() -> None:
+    # mirrors the observed bug: only BOT_WORK_QUEUE.md allowed, several others changed
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    extras = ("BOT_BUILD_START_REPORT.md", "PROJECT_STATUS.md", "README.md",
+              "SAFETY_RECOVERY_AUDIT.md")
+    code, out = run_main([], make_raw_run(changed_paths=extras, record=rec))
+    assert_true(code not in (0, None), f"out-of-policy changes must fail closed, got {code}")
+    for f in extras:
+        assert_true(f.lower() in out.lower(), f"the policy must name the offending file {f}")
+    assert_true(_pipeline_cmds(rec) == [], "no re-evaluation after out-of-policy changes")
+    reset()
+
+
+def test_policy_forbidden_file_fails() -> None:
+    # Forbidden takes precedence even when the file is also in Allowed files.
+    reset()
+    write_prompt(
+        "Relay verdict: GREEN — recommended action: PROCEED.\n## Instruction\nGo.\n"
+        "\nAllowed files:\n- strategy_config.json\n- BOT_WORK_QUEUE.md\n"
+        "\nForbidden:\n- strategy_config.json\n"
+    )
+    rec: list = []
+    code, out = run_main([], make_raw_run(changed_paths=("strategy_config.json",), record=rec))
+    assert_true(code not in (0, None), f"a forbidden changed file must fail closed, got {code}")
+    assert_true("forbidden" in out.lower(), "the violation must cite the Forbidden policy")
+    assert_true("strategy_config.json" in out.lower(), "the forbidden file must be named")
+    assert_true(_pipeline_cmds(rec) == [], "no re-evaluation after a forbidden change")
+    reset()
+
+
+def test_policy_missing_allowed_fails_for_repo_changes() -> None:
+    # No Allowed files section + a real repo change -> conservative default fails closed.
+    reset(); write_prompt(_GREEN_NO_ALLOWED)
+    rec: list = []
+    code, out = run_main([], make_raw_run(changed_paths=("README.md",), record=rec))
+    assert_true(code not in (0, None), f"missing Allowed files must fail closed, got {code}")
+    assert_true("allowed files" in out.lower() and "conservative default" in out.lower(),
+                "must report the missing Allowed files section / conservative default")
+    assert_true("readme.md" in out.lower(), "the unexpected file must be named")
+    assert_true(_pipeline_cmds(rec) == [], "no re-evaluation without an Allowed files list")
+    reset()
+
+
+def test_policy_missing_allowed_tolerates_runtime_artifacts() -> None:
+    # No Allowed files section, but only ai_relay/tasks/ runtime artifacts changed.
+    reset(); write_prompt(_GREEN_NO_ALLOWED)
+    rec: list = []
+    code, out = run_main(
+        [], make_raw_run(changed_paths=("ai_relay/tasks/relay_action_summary.md",), record=rec))
+    assert_true(code == 0, f"runtime-artifact-only change should proceed, got {code}")
+    assert_true(_pipeline_cmds(rec), "the relay pipeline must run for a runtime-artifact-only change")
+    reset()
+
+
 def main() -> None:
     tests = [
         test_missing_claude_cli_fails_closed,
@@ -757,6 +881,12 @@ def main() -> None:
         test_default_strips_anthropic_api_env,
         test_allow_claude_api_env_preserves,
         test_non_claude_commands_keep_full_env,
+        test_policy_allowed_file_passes,
+        test_policy_unexpected_file_fails_before_verifiers,
+        test_policy_multiple_unexpected_files_all_reported,
+        test_policy_forbidden_file_fails,
+        test_policy_missing_allowed_fails_for_repo_changes,
+        test_policy_missing_allowed_tolerates_runtime_artifacts,
     ]
 
     passed = 0

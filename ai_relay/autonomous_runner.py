@@ -23,6 +23,15 @@ It is deliberately conservative:
     pipeline's GREEN verdict is never accepted on a no-op). Claude's stdout/stderr
     are always written under ``ai_relay/tasks/`` and a safe tail is printed on
     failure.
+  * **Changed-file policy.** Before any verifier/analysis/pipeline runs, the
+    runner inspects the files Claude changed (``git status`` + ``git diff
+    --name-only``, including any new commit) and enforces the prompt's policy: an
+    ``Allowed files:`` allow-list (every change must match it) and an optional
+    ``Forbidden:`` deny-list (always wins). With no ``Allowed files:`` section it
+    is conservative — only relay runtime artifacts under ``ai_relay/tasks/`` are
+    tolerated, otherwise it fails closed and requires an explicit allow-list. It
+    prints the changed files and the violation reason and never auto-restores
+    files.
   * **Bounded.** ``--max-iterations`` defaults to 1 and is hard-capped at
     ``MAX_ITER_CAP`` (a larger value is clamped, ``< 1`` fails closed); the loop
     can never run indefinitely.
@@ -67,6 +76,7 @@ Run:  python ai_relay/autonomous_runner.py                       (DRY-RUN, 1 ite
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import re
 import shutil
@@ -459,6 +469,163 @@ def run_show_next() -> str:
 
 
 # --------------------------------------------------------------------------- #
+# changed-file policy enforcement (Allowed files: / Forbidden: from the prompt)
+# --------------------------------------------------------------------------- #
+# Without an explicit "Allowed files:" section the runner only tolerates relay
+# runtime artifacts under this prefix; any other repo change fails closed.
+RUNTIME_ARTIFACT_PREFIX = "ai_relay/tasks/"
+
+
+def _norm_path(p: str) -> str:
+    return p.replace("\\", "/").strip().strip('"').strip("`").strip()
+
+
+def _extract_path_token(item: str) -> str:
+    """Pull a single repo path out of a list-item line (ignoring trailing prose)."""
+    token = item.strip().lstrip("-*+").strip().strip("`").strip()
+    if not token:
+        return ""
+    token = token.split()[0]            # the path comes first; prose may follow
+    return _norm_path(token).rstrip(",;")
+
+
+def _parse_file_section(text: str, header_prefix: str) -> list[str]:
+    """Parse a '<header>:' section of bullet paths (e.g. 'Allowed files:').
+
+    Supports a bullet list following the header and/or inline values on the
+    header line itself. Returns [] when the section is absent.
+    """
+    items: list[str] = []
+    in_section = False
+    started = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        demarked = stripped.lstrip("#*_> ").strip()
+        low = demarked.lower()
+        if not in_section:
+            if low.startswith(header_prefix) and ":" in demarked:
+                in_section = True
+                after = demarked.split(":", 1)[1].strip().strip("*_").strip()
+                if after:               # inline: "Allowed files: a.md, b.md"
+                    for piece in re.split(r"[,\s]+", after):
+                        tok = _norm_path(piece).rstrip(",;")
+                        if tok:
+                            items.append(tok)
+                            started = True
+            continue
+        if re.match(r"^[\s>]*[-*+]\s+", raw):
+            tok = _extract_path_token(stripped)
+            if tok:
+                items.append(tok)
+                started = True
+            continue
+        if not stripped:
+            if started:
+                break                   # a blank line ends a started list
+            continue                    # tolerate a blank between header and list
+        break                           # any non-bullet line ends the section
+    return items
+
+
+def _path_matches(changed: str, pattern: str) -> bool:
+    changed = _norm_path(changed)
+    pattern = _norm_path(pattern).rstrip("/")
+    if not changed or not pattern:
+        return False
+    if changed == pattern:
+        return True
+    if changed.startswith(pattern + "/"):           # pattern names a directory
+        return True
+    if any(ch in pattern for ch in "*?["):          # glob pattern
+        return fnmatch.fnmatch(changed, pattern) or fnmatch.fnmatch(changed, pattern + "/*")
+    return False
+
+
+def _is_runtime_task_artifact(path: str) -> bool:
+    return _norm_path(path).startswith(RUNTIME_ARTIFACT_PREFIX)
+
+
+def _name_only(cmd: list[str]) -> set[str]:
+    cp = _run(cmd)
+    if cp.returncode != 0:
+        return set()
+    return {_norm_path(line) for line in (cp.stdout or "").splitlines() if line.strip()}
+
+
+def changed_files(before_head: str, after_head: str) -> set[str]:
+    """Every repo path Claude touched: working tree + staged + any new commit(s)."""
+    files: set[str] = set()
+    cp = _run(["git", "status", "--porcelain"])
+    if cp.returncode != 0:
+        fail_closed("`git status` failed while collecting changed files")
+    for raw in (cp.stdout or "").splitlines():
+        if not raw.strip():
+            continue
+        path_part = raw[3:] if len(raw) >= 4 else raw.strip()
+        if " -> " in path_part:                     # rename / copy: old -> new
+            old, new = path_part.split(" -> ", 1)
+            files.add(_norm_path(old))
+            files.add(_norm_path(new))
+        else:
+            files.add(_norm_path(path_part))
+    files |= _name_only(["git", "diff", "--name-only"])
+    files |= _name_only(["git", "diff", "--name-only", "--cached"])
+    if before_head and after_head and before_head != after_head:
+        files |= _name_only(["git", "diff", "--name-only", before_head, after_head])
+    return {f for f in files if f}
+
+
+def enforce_changed_file_policy(prompt_text: str, changed: set[str]) -> None:
+    """Fail closed unless every changed file is permitted by the prompt's policy.
+
+    Reads an optional 'Allowed files:' and 'Forbidden:' section from the prompt.
+    Forbidden always wins. With an Allowed list, every changed file must match it.
+    Without an Allowed list, only relay runtime artifacts under ai_relay/tasks/ are
+    tolerated; anything else fails closed and requires an explicit Allowed files
+    list. Files are never auto-restored — the operator decides how to recover.
+    """
+    allowed = _parse_file_section(prompt_text, "allowed files")
+    forbidden = _parse_file_section(prompt_text, "forbidden")
+    ordered = sorted(changed)
+
+    print("[policy] files changed by Claude:")
+    for f in ordered:
+        print(f"  - {f}")
+
+    # Forbidden takes precedence whether or not an Allowed list is present.
+    if forbidden:
+        print(f"[policy] Forbidden entries: {', '.join(forbidden)}")
+        hits = [f for f in ordered if any(_path_matches(f, p) for p in forbidden)]
+        if hits:
+            fail_closed("changed files match the prompt 'Forbidden' policy: "
+                        + ", ".join(hits))
+
+    if allowed:
+        print(f"[policy] Allowed entries: {', '.join(allowed)}")
+        violations = [f for f in ordered if not any(_path_matches(f, p) for p in allowed)]
+        if violations:
+            fail_closed(
+                "changed files are NOT in the prompt 'Allowed files' policy: "
+                + ", ".join(violations)
+                + "  (allowed: " + ", ".join(allowed) + ")"
+            )
+        print("[policy] all changed files are within the Allowed files list.")
+        return
+
+    # No Allowed files section: conservative default — runtime artifacts only.
+    violations = [f for f in ordered if not _is_runtime_task_artifact(f)]
+    if violations:
+        fail_closed(
+            "claude_next_prompt.md has no 'Allowed files:' section, so repo changes "
+            "are refused (conservative default; only " + RUNTIME_ARTIFACT_PREFIX
+            + " runtime artifacts are allowed without an explicit list). Require an "
+            "explicit Allowed files list. Unexpected changed files: "
+            + ", ".join(violations)
+        )
+    print("[policy] no Allowed files section; only runtime task artifacts changed — OK.")
+
+
+# --------------------------------------------------------------------------- #
 # verdict classification (fail-closed)
 # --------------------------------------------------------------------------- #
 GREEN, YELLOW, RED = "GREEN", "YELLOW", "RED"
@@ -543,10 +710,15 @@ def run_autonomous(
                 f"and no new local commit); full logs: {CLAUDE_STDOUT_LOG} , "
                 f"{CLAUDE_STDERR_LOG}"
             )
-        print(f"[iter {i}] Claude made repo changes — proceeding to re-evaluation.")
 
-        # re-evaluate the repo with the existing tooling (only after real changes)
-        print(f"[iter {i}] running verifiers, analysis, relay pipeline, show-next...")
+        # Enforce the prompt's changed-file policy BEFORE running any verifier,
+        # analysis, or the relay pipeline — an out-of-policy change must never be
+        # allowed to reach a GREEN/PROCEED verdict.
+        print(f"[iter {i}] Claude made repo changes — enforcing changed-file policy...")
+        enforce_changed_file_policy(prompt, changed_files(before_head, after_head))
+
+        # re-evaluate the repo with the existing tooling (only after a policy-clean change)
+        print(f"[iter {i}] within policy — running verifiers, analysis, relay pipeline, show-next...")
         run_all_verifiers()
         run_run_analysis()
         run_relay_pipeline(real_review=real_review)

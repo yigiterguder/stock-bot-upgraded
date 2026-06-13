@@ -246,6 +246,25 @@ and pipeline run **only after** a real change. Claude's full stdout/stderr are
 always written to the gitignored `ai_relay/tasks/claude_last_run_stdout.txt` and
 `ai_relay/tasks/claude_last_run_stderr.txt`, and a safe tail is printed on failure.
 
+**Changed-file policy (Claude may only touch what the prompt allows).** Before any
+verifier, analysis, or pipeline runs, the runner inspects exactly which files
+Claude changed (`git status --short` + `git diff --name-only`, including any new
+commit) and enforces the policy declared in `claude_next_prompt.md`:
+
+- an **`Allowed files:`** bullet list — *every* changed file must match an entry
+  (exact path, a directory prefix, or a glob), otherwise it **fails closed**;
+- an optional **`Forbidden:`** bullet list — any changed file matching it fails
+  closed, and **Forbidden always wins** over Allowed;
+- with **no `Allowed files:` section**, the runner is conservative: it tolerates
+  only relay runtime artifacts under `ai_relay/tasks/` and otherwise fails closed,
+  requiring you to add an explicit allow-list.
+
+On a violation it prints the changed files and the reason, **does not run the
+verifiers/pipeline**, and **never auto-restores files** — recovery is yours to
+decide. This is what stops an over-broad edit (e.g. Claude touching
+`PROJECT_STATUS.md`, `README.md`, … when only `BOT_WORK_QUEUE.md` was allowed)
+from ever reaching a GREEN/PROCEED verdict.
+
 Safety:
 
 - **Capability-gated:** it inspects `claude --help` and **fails closed if no
