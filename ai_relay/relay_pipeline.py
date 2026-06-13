@@ -28,8 +28,11 @@ Hard safety rules (mirror the rest of the subsystem):
   * It changes no trading / strategy / risk / order / broker / live /
     account-mode / readiness config or runtime.
 
-Run:  python ai_relay/relay_pipeline.py --dry-run   (no key, no network)
-      python ai_relay/relay_pipeline.py              (real; needs OPENAI_API_KEY)
+Cost-safe by default: a bare invocation is a DRY-RUN (no key, no network). A real
+OpenAI call happens only with an explicit --real flag.
+
+Run:  python ai_relay/relay_pipeline.py            (default DRY-RUN; no key, no net)
+      python ai_relay/relay_pipeline.py --real      (real OpenAI; needs OPENAI_API_KEY)
 """
 
 from __future__ import annotations
@@ -58,6 +61,11 @@ import relay_consumer as rc     # noqa: E402
 
 
 _VERDICT_RE = re.compile(r"##\s*Verdict:\s*(PASS|FAIL)", re.IGNORECASE)
+
+
+def fail_closed(reason: str) -> "NoReturn":  # type: ignore[name-defined]
+    print(f"RELAY-PIPELINE FAIL-CLOSED: {reason}")
+    raise SystemExit(2)
 
 
 # --------------------------------------------------------------------------- #
@@ -149,7 +157,7 @@ def render_status(result: PipelineResult, *, dry_run: bool,
         "# AI Relay — Pipeline Status",
         "",
         f"_Generated: {stamp}_  ",
-        f"_Mode: {'DRY-RUN (no API call)' if dry_run else 'LIVE'}. "
+        f"_Mode: {'DRY-RUN (no API call)' if dry_run else 'REAL (calls OpenAI, uses API credit)'}. "
         "Source: local ai_relay pipeline. No Anthropic, no network beyond the "
         "optional OpenAI review step._",
         "",
@@ -226,7 +234,7 @@ def print_summary(result: PipelineResult, *, dry_run: bool) -> None:
         return f"  {label:<18} {'OK' if s.ok else 'FAIL'} — {s.detail}"
 
     print("=" * 72)
-    print(f" AI RELAY PIPELINE — {'DRY-RUN' if dry_run else 'LIVE'}")
+    print(f" AI RELAY PIPELINE — {'DRY-RUN' if dry_run else 'REAL'}")
     print("=" * 72)
     print(line("verifier summary:", "verifier_summary"))
     print(line("packet generation:", "review_packet"))
@@ -242,17 +250,30 @@ def print_summary(result: PipelineResult, *, dry_run: bool) -> None:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the local AI relay pipeline (verifier summary -> packet -> "
-        "OpenAI review -> consumer -> status)."
+        "OpenAI review -> consumer -> status). Defaults to a free DRY-RUN; pass "
+        "--real to actually call OpenAI."
+    )
+    parser.add_argument(
+        "--real",
+        action="store_true",
+        help="actually call OpenAI (uses OpenAI API credit; requires OPENAI_API_KEY)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="run the full pipeline with no API key and no network",
+        help="explicit dry-run (this is the default): no API key, no network",
     )
     args = parser.parse_args(argv)
 
-    result = run_pipeline(dry_run=args.dry_run)
-    print_summary(result, dry_run=args.dry_run)
+    # Cost-safe by default: only an explicit --real performs a real OpenAI call.
+    # The two flags are mutually exclusive so intent is never ambiguous.
+    if args.real and args.dry_run:
+        fail_closed("--real and --dry-run are mutually exclusive; pass at most one")
+
+    dry_run = not args.real
+
+    result = run_pipeline(dry_run=dry_run)
+    print_summary(result, dry_run=dry_run)
     return 0 if result.ok else 2
 
 

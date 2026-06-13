@@ -23,6 +23,8 @@ dry-run; nothing here touches the network.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -32,6 +34,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent
 AI_RELAY = ROOT / "ai_relay"
+README = AI_RELAY / "README.md"
 
 # Any safety-guard popup reached via openai_review must be a print, never a window.
 os.environ["AI_RELAY_TEST_MODE"] = "1"
@@ -265,12 +268,144 @@ def test_no_production_source_modified() -> None:
     reset()
 
 
+def expect_exit(fn) -> object:
+    try:
+        fn()
+    except SystemExit as exc:
+        return exc.code
+    return "NO_EXIT"
+
+
+def test_default_main_is_dry_run_no_key() -> None:
+    reset()
+    # No keys present; the default (no flags) must still run, proving dry-run.
+    saved = {k: os.environ.pop(k, None) for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+
+    def _boom():
+        raise AssertionError("default run must not build a real OpenAI client")
+
+    try:
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok()):
+            # also guard the component path against accidentally going real
+            saved_build = pl.orv.build_openai_client
+            pl.orv.build_openai_client = _boom
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = pl.main([])
+            finally:
+                pl.orv.build_openai_client = saved_build
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+    out = buf.getvalue()
+    assert_true(code == 0, f"default pipeline should succeed in dry-run, got {code}")
+    assert_true("DRY-RUN" in out, "default terminal banner must say DRY-RUN")
+    assert_true("REAL" not in out.replace("DRY-RUN", ""), "default run must not announce REAL")
+    assert_true(REVIEW.read_text(encoding="utf-8").startswith("[dry-run]"),
+                "default run must produce the canned dry-run review")
+    status = PIPELINE_STATUS.read_text(encoding="utf-8")
+    assert_true("DRY-RUN" in status, "status file must say DRY-RUN for the default run")
+    reset()
+
+
+def test_real_flag_delegates_to_openai_path_mocked() -> None:
+    reset()
+    saved_an = os.environ.pop("ANTHROPIC_API_KEY", None)
+    os.environ["OPENAI_API_KEY"] = "dummy-openai"
+    captured: dict = {}
+
+    def fake_call(prompt, *, dry_run, client):
+        captured["dry_run"] = dry_run
+        return "1. Classification: GREEN\n3. Local commit safe: yes"
+
+    saved_build = pl.orv.build_openai_client
+    saved_callfn = pl.orv.call_openai
+    pl.orv.build_openai_client = lambda: SimpleNamespace()  # never import openai
+    pl.orv.call_openai = fake_call
+    try:
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok()):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = pl.main(["--real"])
+    finally:
+        pl.orv.build_openai_client = saved_build
+        pl.orv.call_openai = saved_callfn
+        os.environ.pop("OPENAI_API_KEY", None)
+        if saved_an is not None:
+            os.environ["ANTHROPIC_API_KEY"] = saved_an
+
+    out = buf.getvalue()
+    assert_true(code == 0, f"--real pipeline should succeed with a mocked client, got {code}")
+    assert_true(captured.get("dry_run") is False,
+                "--real must delegate to openai_review.call_openai with dry_run=False")
+    assert_true("REAL" in out, "the --real terminal banner must say REAL")
+    assert_true("anthropic" not in sys.modules, "Anthropic must never be imported")
+    assert_true("openai" not in sys.modules, "the OpenAI SDK must not be imported when mocked")
+    status = PIPELINE_STATUS.read_text(encoding="utf-8")
+    assert_true("REAL" in status, "status file must say REAL for a --real run")
+    reset()
+
+
+def test_conflicting_flags_fail_closed() -> None:
+    reset()
+    saved = {k: os.environ.pop(k, None) for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+    ran = []
+    try:
+        with Patches(
+            step_verifier_summary=lambda: ran.append("vs") or pl.StepResult("verifier_summary", True, "x"),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = expect_exit(lambda: pl.main(["--real", "--dry-run"]))
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+    assert_true(code not in (0, "NO_EXIT"), f"conflicting flags must fail closed, got {code}")
+    assert_true(ran == [], "no pipeline step may run when flags conflict")
+    assert_true("FAIL-CLOSED" in buf.getvalue(), "a clear fail-closed message must be printed")
+
+
+def test_render_status_states_mode() -> None:
+    dry = pl.render_status(pl.PipelineResult(steps=[pl.StepResult("x", True, "ok")]),
+                           dry_run=True, generated_at="t")
+    real = pl.render_status(pl.PipelineResult(steps=[pl.StepResult("x", True, "ok")]),
+                            dry_run=False, generated_at="t")
+    assert_true("DRY-RUN" in dry and "REAL" not in dry, "dry-run status must say DRY-RUN only")
+    assert_true("REAL" in real and "DRY-RUN" not in real, "real status must say REAL only")
+
+
+def test_readme_documents_safe_default_and_real() -> None:
+    text = README.read_text(encoding="utf-8")
+    low = text.lower()
+    assert_true("--real" in text, "README must document the --real flag")
+    assert_true("python ai_relay/relay_pipeline.py --real" in text,
+                "README must show the explicit real command")
+    assert_true("default" in low and "dry-run" in low,
+                "README must state the default is a dry-run")
+    assert_true("free" in low, "README must state the default run is free")
+    assert_true("openai api credit" in low, "README must state --real uses OpenAI API credit")
+    # Pro subscription is documented as separate from OpenAI API billing
+    assert_true("claude code pro" in low, "README must mention Claude Code Pro")
+    assert_true("openai api billing" in low,
+                "README must state Pro is separate from OpenAI API billing")
+
+
 def main() -> None:
     tests = [
         test_dry_run_pipeline_no_keys_no_network,
         test_step_failure_stops_later_steps,
         test_missing_packet_fails_closed_through_components,
         test_real_mode_delegates_to_openai_module_mocked,
+        test_default_main_is_dry_run_no_key,
+        test_real_flag_delegates_to_openai_path_mocked,
+        test_conflicting_flags_fail_closed,
+        test_render_status_states_mode,
+        test_readme_documents_safe_default_and_real,
         test_source_has_no_anthropic_or_shell_surface,
         test_outputs_only_under_tasks_and_status_gitignored,
         test_output_summary_includes_verdict_and_action,

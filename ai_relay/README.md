@@ -20,13 +20,17 @@ readiness behaviour.
 - **Anthropic is never called by the relay.** No Anthropic API key is read or
   required by any relay component.
 
-### Claude Code Pro vs. Anthropic API — they are separate
+### Claude Code Pro vs. Anthropic API vs. OpenAI API — three separate things
 
 The Claude Code CLI you are using runs under your **Claude Code Pro
-subscription**. That is **separate** from **Anthropic API** billing. The relay
+subscription**. That is **separate** from **Anthropic API** billing: the relay
 does **not** use the Anthropic API at all — it makes no Anthropic calls and reads
-no Anthropic key. The only paid external call the relay can make is to **OpenAI**,
-in real mode (see below).
+no Anthropic key.
+
+Your **Claude Code Pro subscription is also separate from OpenAI API billing.**
+The only paid external call the relay can make is to **OpenAI**, and only when you
+run the pipeline with the explicit `--real` flag (see below). Your Pro plan does
+**not** cover that OpenAI usage; `--real` spends your OpenAI API credit.
 
 ---
 
@@ -59,25 +63,33 @@ single step.
 
 ## Commands
 
-### Dry run (no API key, no network, free)
+> **Cost-safe by default.** A bare `python ai_relay/relay_pipeline.py` is a
+> **free DRY-RUN** — it makes no OpenAI call. A real, billed OpenAI review
+> happens **only** when you pass the explicit `--real` flag. Passing both
+> `--real` and `--dry-run` is rejected (fail-closed) so intent is never
+> ambiguous.
+
+### Default / dry run (no API key, no network, free)
 
 ```
-python ai_relay/relay_pipeline.py --dry-run
+python ai_relay/relay_pipeline.py
+python ai_relay/relay_pipeline.py --dry-run   # same thing, explicit
 ```
 
-Proves the full flow end-to-end. No OpenAI call is made; the review step returns
-a canned, benign reply. Use this to confirm the chain works before spending any
-API credit.
+This is the default. No OpenAI call is made; the review step returns a canned,
+benign reply. Use it to confirm the chain works before spending any API credit.
+The terminal banner and `relay_pipeline_status.md` both say **DRY-RUN**.
 
 ### Real OpenAI review (uses OpenAI API credit)
 
 ```
-python ai_relay/relay_pipeline.py
+python ai_relay/relay_pipeline.py --real
 ```
 
-Real mode **calls the OpenAI API and consumes OpenAI API credit**. It requires
-`OPENAI_API_KEY` to be present in the environment and fails closed if it is
-missing. It still never calls Anthropic.
+The `--real` flag **calls the OpenAI API and consumes OpenAI API credit**. It
+requires `OPENAI_API_KEY` to be present in the environment and fails closed if it
+is missing. It still never calls Anthropic. The terminal banner and
+`relay_pipeline_status.md` both say **REAL**.
 
 You can run a single step directly, e.g.:
 
