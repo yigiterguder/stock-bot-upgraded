@@ -194,6 +194,7 @@ python ai_relay/autonomous_runner.py --max-iterations 3  # up to the hard cap (3
 python ai_relay/autonomous_runner.py --real-review       # billed relay review (maps to --yes-real)
 python ai_relay/autonomous_runner.py --claude-cmd claude.cmd   # pin the Claude CLI explicitly
 python ai_relay/autonomous_runner.py --claude-permission-mode plan   # let Claude plan, make no edits
+python ai_relay/autonomous_runner.py --allow-claude-api-env           # keep ANTHROPIC_* API auth (opt-in)
 ```
 
 **Windows-safe Claude CLI resolution.** The runner launches Claude with
@@ -224,6 +225,17 @@ permission mode so it can modify the repo non-interactively. The default is
 or `plan` (any other value fails closed), and a permission-skipping mode is never
 used. `plan` lets Claude plan without editing — which then trips the no-op guard
 below.
+
+**Subscription auth, not API credit.** The Claude Code CLI runs under your Claude
+subscription/session — *not* the Anthropic API. If an Anthropic API key leaks into
+the child process, Claude routes to API-credit billing and fails with `Credit
+balance is too low`. To prevent that, the runner builds a sanitized child
+environment that **strips the Anthropic API-auth variables (`ANTHROPIC_*` — the
+API key, the auth token, and the base URL)** from the Claude subprocess by default
+(only the *names* of any stripped vars are logged — never a value). Pass
+`--allow-claude-api-env` to keep them if you deliberately want Claude to use API
+auth. Only the Claude child env is sanitized; the relay pipeline still sees the
+full environment (so a real review can use `OPENAI_API_KEY`).
 
 **No-op guard (no false GREEN).** A clean Claude exit is not enough. The runner
 snapshots git state before and after the Claude run; if Claude exits 0 but made

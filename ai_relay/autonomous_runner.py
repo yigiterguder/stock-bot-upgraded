@@ -41,8 +41,13 @@ It is deliberately conservative:
     CLI, or an unsupported non-interactive mode all stop the run with a non-zero
     exit. A YELLOW/HOLD verdict stops and asks the operator; a RED/ESCALATE
     verdict or a STOP.lock is a hard stop.
-  * It never calls the Anthropic API and reads no Anthropic key (the Claude Code
-    CLI uses your Claude Code Pro session, not the API), prints no secrets, never
+  * It never calls the Anthropic API and reads no Anthropic key for auth (the
+    Claude Code CLI uses your Claude Code Pro session, not the API). To keep it on
+    subscription/session auth it **strips the Anthropic API-auth env vars**
+    (``ANTHROPIC_API_KEY`` / ``ANTHROPIC_AUTH_TOKEN`` / ``ANTHROPIC_BASE_URL``)
+    from the Claude child process by default — otherwise an inherited key routes
+    Claude to API-credit billing ("Credit balance is too low"). Pass
+    ``--allow-claude-api-env`` to opt back in. It prints no secret values, never
     pushes, and changes no trading / config / risk / order / broker / live /
     account / readiness behaviour.
 
@@ -111,6 +116,17 @@ NONINTERACTIVE_FLAGS = ("--print", "--prompt", "-p")
 PERMISSION_MODE_FLAG = "--permission-mode"
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "default", "plan")
 DEFAULT_PERMISSION_MODE = "acceptEdits"
+
+# Anthropic API-auth environment variables. If these leak into the Claude Code
+# child process it routes to API-credit billing ("Credit balance is too low")
+# instead of your Claude subscription/session. They are stripped from the Claude
+# child env by default; only their *names* are referenced here — the values are
+# never read for use and never printed. Opt back in with --allow-claude-api-env.
+CLAUDE_API_AUTH_ENV_VARS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+)
 
 MAX_ITER_CAP = 3
 DEFAULT_ITERATIONS = 1
@@ -257,8 +273,12 @@ def _raw_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kwargs)
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess:
-    """Run an allowlisted command from the repo root, capturing text output."""
+def _run(cmd: list[str], *, env: Optional[dict] = None) -> subprocess.CompletedProcess:
+    """Run an allowlisted command from the repo root, capturing text output.
+
+    ``env`` overrides the child environment (used to launch Claude Code with the
+    Anthropic API-auth variables stripped); the default inherits the full env.
+    """
     if not _is_allowed(cmd):
         fail_closed(f"refusing to run disallowed command: {cmd[0] if cmd else cmd!r}")
     try:
@@ -267,7 +287,7 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
             cwd=str(REPO_ROOT),
             text=True,
             capture_output=True,
-            env=os.environ.copy(),
+            env=os.environ.copy() if env is None else env,
         )
     except FileNotFoundError:
         fail_closed(f"command not found: {cmd[0]}")
@@ -287,9 +307,32 @@ def _noninteractive_flag(help_text: str) -> Optional[str]:
     return None
 
 
-def detect_claude_noninteractive() -> str:
+def build_claude_env(*, allow_api_env: bool = False) -> dict:
+    """Return the child environment for the Claude Code subprocess.
+
+    By default the Anthropic API-auth variables are removed so Claude Code uses
+    your Claude subscription/session auth rather than API-credit billing. Only the
+    stripped variable *names* are printed — never any value. Pass
+    ``allow_api_env=True`` (the --allow-claude-api-env flag) to keep them.
+    """
+    env = os.environ.copy()
+    if allow_api_env:
+        return env
+    stripped = [name for name in CLAUDE_API_AUTH_ENV_VARS if name in env]
+    for name in stripped:
+        env.pop(name, None)          # value discarded, never read for use or printed
+    if stripped:
+        print(
+            "Claude subprocess env: stripped " + ", ".join(stripped)
+            + " (preferring Claude subscription/session auth; "
+            "use --allow-claude-api-env to keep them)"
+        )
+    return env
+
+
+def detect_claude_noninteractive(*, env: Optional[dict] = None) -> str:
     """Return a supported non-interactive flag, or fail closed (never fake it)."""
-    cp = _run([CLAUDE_BIN, "--help"])
+    cp = _run([CLAUDE_BIN, "--help"], env=env)
     if cp.returncode != 0:
         fail_closed("`claude --help` failed; Claude Code CLI unavailable")
     flag = _noninteractive_flag(cp.stdout or "")
@@ -367,9 +410,11 @@ def build_claude_cmd(flag: str, prompt: str, permission_mode: str) -> list[str]:
     return [CLAUDE_BIN, flag, PERMISSION_MODE_FLAG, permission_mode, prompt]
 
 
-def run_claude(flag: str, prompt: str, permission_mode: str) -> subprocess.CompletedProcess:
+def run_claude(
+    flag: str, prompt: str, permission_mode: str, *, env: Optional[dict] = None
+) -> subprocess.CompletedProcess:
     """Run Claude non-interactively, persist its logs, fail closed on a bad rc."""
-    cp = _run(build_claude_cmd(flag, prompt, permission_mode))
+    cp = _run(build_claude_cmd(flag, prompt, permission_mode), env=env)
     _write_claude_logs(cp)
     if cp.returncode != 0:
         _print_claude_tail(cp)
@@ -459,14 +504,17 @@ def run_autonomous(
     real_review: bool = False,
     max_iterations: int = DEFAULT_ITERATIONS,
     permission_mode: str = DEFAULT_PERMISSION_MODE,
+    allow_api_env: bool = False,
 ) -> int:
     total = effective_iterations(max_iterations)
-    flag = detect_claude_noninteractive()
+    claude_env = build_claude_env(allow_api_env=allow_api_env)
+    flag = detect_claude_noninteractive(env=claude_env)
 
     print("=" * 72)
     print(f" AI RELAY AUTONOMOUS RUNNER — review mode: "
           f"{'REAL (billed)' if real_review else 'DRY-RUN'}  (max {total} iteration(s))")
     print(f" Claude permission mode: {permission_mode}")
+    print(f" Claude API-auth env: {'kept (opt-in)' if allow_api_env else 'stripped (subscription auth)'}")
     print("=" * 72)
 
     for i in range(1, total + 1):
@@ -480,7 +528,7 @@ def run_autonomous(
         prompt = read_next_prompt()
         before_head = git_head()
         print(f"[iter {i}] feeding next prompt to Claude Code ({flag}, {permission_mode})...")
-        cp = run_claude(flag, prompt, permission_mode)
+        cp = run_claude(flag, prompt, permission_mode, env=claude_env)
 
         # A clean exit is NOT enough: Claude must actually have changed the repo
         # (working-tree changes) or made a local commit. Otherwise this is a
@@ -553,6 +601,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         "non-interactively; plan makes no edits (a no-op then fails closed). Any other "
         "value is rejected fail-closed; no permission-skipping mode is ever accepted.",
     )
+    parser.add_argument(
+        "--allow-claude-api-env", action="store_true",
+        help="keep the Anthropic API-auth env vars ("
+        + ", ".join(CLAUDE_API_AUTH_ENV_VARS) + ") in the Claude subprocess. By "
+        "default they are stripped so Claude Code uses your Claude subscription/"
+        "session auth instead of API-credit billing ('Credit balance is too low').",
+    )
     args = parser.parse_args(argv)
 
     permission_mode = args.claude_permission_mode
@@ -570,6 +625,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         real_review=args.real_review,
         max_iterations=args.max_iterations,
         permission_mode=permission_mode,
+        allow_api_env=args.allow_claude_api_env,
     )
 
 

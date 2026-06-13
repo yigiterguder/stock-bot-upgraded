@@ -14,7 +14,9 @@ that the bounded autonomous runner is safe and fail-closed:
   8. a RED/ESCALATE verdict and a present STOP.lock both hard-stop
   9. a failed verifier stops the run
  10. an unexpected dirty git status stops the run before Claude is fed
- 11. no Anthropic / API-key handling exists; no OpenAI/Anthropic import; no shell=True
+ 11. no SDK import / OpenAI-key use / shell; the Claude child env strips the
+     Anthropic API-auth vars by default (--allow-claude-api-env keeps them) and no
+     secret value is ever printed
  12. the runner can never push (allowlist rejects git push/commit/add)
  13. running the verifier modifies no production source file
  14. Claude CLI resolution is Windows-safe:
@@ -102,7 +104,8 @@ def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
                  claude_missing=False, claude_rc=0, verifier_rc=0, fail_verifier=None,
                  analysis_rc=0, pipeline_rc=0, shownext_rc=0, git_status="",
                  claude_makes_changes=True, claude_change_kind="commit",
-                 claude_stdout="claude done", claude_stderr="", record=None):
+                 claude_stdout="claude done", claude_stderr="", record=None,
+                 claude_env_record=None):
     """Build a _raw_run replacement covering every allowlisted command.
 
     Git state is modelled statefully so the runner's before/after no-op check can
@@ -120,6 +123,8 @@ def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
         if c0 == ar.CLAUDE_BIN:
             if claude_missing:
                 raise FileNotFoundError(c0)
+            if claude_env_record is not None:
+                claude_env_record.append(dict(kwargs.get("env") or {}))
             if cmd[1:] == ["--help"]:
                 return _cp(cmd, help_rc, stdout=help_text)
             state["claude_ran"] = True
@@ -356,7 +361,11 @@ def test_no_anthropic_or_keys_and_no_push() -> None:
     for mod in ("openai", "anthropic", "requests"):
         assert_true(mod not in sys.modules, f"{mod} must not be imported by the runner")
     src = (AI_RELAY / "autonomous_runner.py").read_text(encoding="utf-8")
-    for banned in ("import openai", "import anthropic", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    # Note: the runner *does* reference the Anthropic API-auth var NAMES in order to
+    # strip them from the Claude child env (see test_default_strips_anthropic_api_env);
+    # what must never appear is an SDK import, OpenAI key use, a shell, or a
+    # permission-skipping flag.
+    for banned in ("import openai", "import anthropic", "OPENAI_API_KEY",
                    "shell=True", "--dangerously-skip-permissions", "bypassPermissions"):
         assert_true(banned not in src, f"runner must not reference {banned!r}")
     # the runner can never push or otherwise mutate git
@@ -630,6 +639,90 @@ def test_failed_claude_prints_safe_tail() -> None:
     reset()
 
 
+# --------------------------------------------------------------------------- #
+# Anthropic API-auth env stripping (force Claude subscription/session auth)
+# --------------------------------------------------------------------------- #
+_SECRET_VALUES = {
+    "ANTHROPIC_API_KEY": "sk-ant-SECRET-KEY-VALUE",
+    "ANTHROPIC_AUTH_TOKEN": "SECRET-AUTH-TOKEN-VALUE",
+    "ANTHROPIC_BASE_URL": "https://secret.example.invalid/v1",
+}
+
+
+@contextlib.contextmanager
+def anthropic_api_env():
+    """Temporarily set the Anthropic API-auth env vars to known secret values."""
+    saved = {k: os.environ.get(k) for k in _SECRET_VALUES}
+    try:
+        for k, v in _SECRET_VALUES.items():
+            os.environ[k] = v
+        yield
+    finally:
+        for k, original in saved.items():
+            if original is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = original
+
+
+def test_default_strips_anthropic_api_env() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    envs: list = []
+    with anthropic_api_env():
+        code, out = run_main([], make_raw_run(claude_env_record=envs))
+    assert_true(code == 0, f"default GREEN run should succeed, got {code}")
+    assert_true(envs, "the Claude child env must have been captured")
+    for env in envs:
+        for var in _SECRET_VALUES:
+            assert_true(var not in env,
+                        f"{var} must be stripped from the Claude child env by default")
+    # the stripped NAMES may be logged, but no secret VALUE may ever be printed
+    for secret in _SECRET_VALUES.values():
+        assert_true(secret not in out, "a secret value must never be printed")
+    reset()
+
+
+def test_allow_claude_api_env_preserves() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    envs: list = []
+    with anthropic_api_env():
+        code, out = run_main(["--allow-claude-api-env"], make_raw_run(claude_env_record=envs))
+    assert_true(code == 0, f"--allow-claude-api-env GREEN run should succeed, got {code}")
+    assert_true(envs, "the Claude child env must have been captured")
+    for env in envs:
+        for var in _SECRET_VALUES:
+            assert_true(env.get(var) == _SECRET_VALUES[var],
+                        f"{var} must be preserved with --allow-claude-api-env")
+    # even when preserved in the child env, the value must not be printed
+    for secret in _SECRET_VALUES.values():
+        assert_true(secret not in out, "a secret value must never be printed")
+    reset()
+
+
+def test_non_claude_commands_keep_full_env() -> None:
+    # Only the Claude child env is sanitized; the pipeline (which may need
+    # OPENAI_API_KEY in real mode) and other commands keep the full environment.
+    reset(); write_prompt(GREEN_PROMPT)
+
+    pipeline_envs: list = []
+    base_fake = make_raw_run()
+
+    def fake(cmd, **kwargs):
+        if ar._is_python(cmd[0]) and len(cmd) > 1 \
+                and os.path.basename(cmd[1]) == "relay_pipeline.py":
+            pipeline_envs.append(dict(kwargs.get("env") or {}))
+        return base_fake(cmd, **kwargs)
+
+    with anthropic_api_env():
+        code, _ = run_main([], fake)
+    assert_true(code == 0, f"GREEN run should succeed, got {code}")
+    assert_true(pipeline_envs, "the relay pipeline must have run")
+    for env in pipeline_envs:
+        assert_true("ANTHROPIC_API_KEY" in env,
+                    "non-Claude commands must keep the full env (not the sanitized one)")
+    reset()
+
+
 def main() -> None:
     tests = [
         test_missing_claude_cli_fails_closed,
@@ -661,6 +754,9 @@ def main() -> None:
         test_real_change_proceeds_to_pipeline,
         test_claude_logs_written_under_tasks,
         test_failed_claude_prints_safe_tail,
+        test_default_strips_anthropic_api_env,
+        test_allow_claude_api_env_preserves,
+        test_non_claude_commands_keep_full_env,
     ]
 
     passed = 0
