@@ -24,6 +24,13 @@ that the bounded autonomous runner is safe and fail-closed:
        * AI_RELAY_CLAUDE_CMD overrides the default
        * a missing configured command fails closed with the exact attempted path
        * an unsupported configured command (no non-interactive mode) fails closed
+ 15. the run is edit-capable and no-op-proof:
+       * the Claude command includes --permission-mode acceptEdits by default
+       * --claude-permission-mode default / plan are allowed; bad values fail closed
+       * a permission-skipping mode is never used (source-scanned + allowlist)
+       * Claude rc=0 with no git change (no commit, clean tree) fails closed
+       * Claude rc=0 with a real git change proceeds to verifiers/analysis/pipeline
+       * Claude stdout/stderr are written under ai_relay/tasks/ and tailed on failure
 
 The Claude command and every other subprocess are mocked through
 autonomous_runner._raw_run, so nothing here spawns Claude, calls OpenAI, or hits
@@ -78,6 +85,8 @@ _FAKE_VERIFIERS = [Path("verify_a.py"), Path("verify_b.py")]
 def reset() -> None:
     TASKS.mkdir(parents=True, exist_ok=True)
     NEXT_PROMPT.unlink(missing_ok=True)
+    ar.CLAUDE_STDOUT_LOG.unlink(missing_ok=True)
+    ar.CLAUDE_STDERR_LOG.unlink(missing_ok=True)
 
 
 def write_prompt(text: str) -> None:
@@ -92,8 +101,17 @@ def _cp(cmd, rc=0, stdout="", stderr=""):
 def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
                  claude_missing=False, claude_rc=0, verifier_rc=0, fail_verifier=None,
                  analysis_rc=0, pipeline_rc=0, shownext_rc=0, git_status="",
-                 record=None):
-    """Build a _raw_run replacement covering every allowlisted command."""
+                 claude_makes_changes=True, claude_change_kind="commit",
+                 claude_stdout="claude done", claude_stderr="", record=None):
+    """Build a _raw_run replacement covering every allowlisted command.
+
+    Git state is modelled statefully so the runner's before/after no-op check can
+    be exercised. By default a successful Claude run *commits* its work: the tree
+    stays clean (``git status`` empty) but HEAD advances (``git log`` sha changes).
+    ``claude_change_kind="worktree"`` instead leaves the tree dirty after Claude;
+    ``claude_makes_changes=False`` models a no-op run (HEAD unchanged, tree clean).
+    """
+    state = {"commits": 0, "claude_ran": False}
 
     def fake(cmd, **kwargs):
         if record is not None:
@@ -104,10 +122,20 @@ def make_raw_run(*, help_text="usage\n  --print  Print mode", help_rc=0,
                 raise FileNotFoundError(c0)
             if cmd[1:] == ["--help"]:
                 return _cp(cmd, help_rc, stdout=help_text)
-            return _cp(cmd, claude_rc, stdout="claude done")
+            state["claude_ran"] = True
+            if claude_rc == 0 and claude_makes_changes and claude_change_kind == "commit":
+                state["commits"] += 1            # Claude committed: HEAD advances
+            return _cp(cmd, claude_rc, stdout=claude_stdout, stderr=claude_stderr)
         if c0 == "git":
             if cmd[1] == "status":
+                # after a worktree-style edit the tree is dirty; otherwise it
+                # reflects the pre-Claude status param (clean for most tests).
+                if (state["claude_ran"] and claude_makes_changes
+                        and claude_change_kind == "worktree"):
+                    return _cp(cmd, 0, stdout=" M some_edited_file.py\n")
                 return _cp(cmd, 0, stdout=git_status)
+            if cmd[1] == "log":
+                return _cp(cmd, 0, stdout=f"sha{state['commits']}\n")
             return _cp(cmd, 0, stdout="")
         if ar._is_python(c0):
             base = os.path.basename(cmd[1]) if len(cmd) > 1 else ""
@@ -329,7 +357,7 @@ def test_no_anthropic_or_keys_and_no_push() -> None:
         assert_true(mod not in sys.modules, f"{mod} must not be imported by the runner")
     src = (AI_RELAY / "autonomous_runner.py").read_text(encoding="utf-8")
     for banned in ("import openai", "import anthropic", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-                   "shell=True"):
+                   "shell=True", "--dangerously-skip-permissions", "bypassPermissions"):
         assert_true(banned not in src, f"runner must not reference {banned!r}")
     # the runner can never push or otherwise mutate git
     for bad in (["git", "push"], ["git", "commit", "-m", "x"], ["git", "add", "."],
@@ -341,13 +369,21 @@ def test_no_anthropic_or_keys_and_no_push() -> None:
 def test_allowlist_rejects_arbitrary_and_unknown() -> None:
     for bad in (["rm", "-rf", "."], ["curl", "http://x"], ["bash", "-c", "x"],
                 [sys.executable, "evil.py"], [sys.executable, str(ar.PIPELINE), "--real"],
-                [sys.executable, str(ar.OPERATOR), "status"]):
+                [sys.executable, str(ar.OPERATOR), "status"],
+                # permission-skipping / unsafe Claude invocations are rejected
+                [ar.CLAUDE_BIN, "--print", "--dangerously-skip-permissions", "hi"],
+                [ar.CLAUDE_BIN, "--print", "--permission-mode", "bypassPermissions", "hi"],
+                [ar.CLAUDE_BIN, "--print", "--permission-mode", "nonsense", "hi"],
+                [ar.CLAUDE_BIN, "--print", "--some-other-flag", "x", "hi"]):
         assert_true(not ar._is_allowed(bad), f"allowlist must reject: {bad}")
     for good in ([ar.CLAUDE_BIN, "--help"], [ar.CLAUDE_BIN, "--print", "hi"],
-                 ["git", "status", "--short"], [sys.executable, "run_analysis.py"],
-                 [sys.executable, "verify_x.py"],
+                 ["git", "status", "--short"], ["git", "log", "-1", "--format=%H"],
+                 [sys.executable, "run_analysis.py"], [sys.executable, "verify_x.py"],
                  [sys.executable, str(ar.PIPELINE), "--yes-real"],
-                 [sys.executable, str(ar.OPERATOR), "show-next"]):
+                 [sys.executable, str(ar.OPERATOR), "show-next"],
+                 [ar.CLAUDE_BIN, "--print", "--permission-mode", "acceptEdits", "hi"],
+                 [ar.CLAUDE_BIN, "--print", "--permission-mode", "plan", "hi"],
+                 [ar.CLAUDE_BIN, "--print", "--permission-mode", "default", "hi"]):
         assert_true(ar._is_allowed(good), f"allowlist must permit: {good}")
 
 
@@ -482,6 +518,118 @@ def test_unsupported_configured_command_fails_closed() -> None:
     reset()
 
 
+# --------------------------------------------------------------------------- #
+# edit-capable permission mode + no-op detection
+# --------------------------------------------------------------------------- #
+def test_default_includes_accept_edits_permission_mode() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main([], make_raw_run(record=rec))
+    assert_true(code == 0, f"default GREEN run should succeed, got {code}")
+    claude = _claude_cmds(rec)
+    assert_true(len(claude) == 1, "exactly one Claude run expected")
+    cmd = claude[0]
+    assert_true("--permission-mode" in cmd and "acceptEdits" in cmd,
+                f"default Claude run must include --permission-mode acceptEdits, got {cmd}")
+    # the flag/value must be adjacent and acceptEdits the default
+    idx = cmd.index("--permission-mode")
+    assert_true(cmd[idx + 1] == "acceptEdits",
+                "default permission mode must be acceptEdits")
+    reset()
+
+
+def test_permission_mode_default_is_allowed() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main(["--claude-permission-mode", "default"], make_raw_run(record=rec))
+    assert_true(code == 0, f"permission-mode default should be accepted, got {code}")
+    cmd = _claude_cmds(rec)[0]
+    assert_true(cmd[cmd.index("--permission-mode") + 1] == "default",
+                "permission-mode default must be passed through")
+    reset()
+
+
+def test_permission_mode_plan_allowed_but_noop_fails_closed() -> None:
+    # plan mode makes no edits -> the no-op detector must fail closed.
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main(["--claude-permission-mode", "plan"],
+                         make_raw_run(claude_makes_changes=False, record=rec))
+    assert_true(code not in (0, None), f"a plan-mode no-op must fail closed, got {code}")
+    assert_true("made no changes" in out.lower(),
+                "the no-op failure message must be printed")
+    cmd = _claude_cmds(rec)[0]
+    assert_true(cmd[cmd.index("--permission-mode") + 1] == "plan",
+                "permission-mode plan must be passed through")
+    # the pipeline/verifiers must NOT have run after a no-op Claude run
+    assert_true(_pipeline_cmds(rec) == [], "no re-evaluation may happen on a no-op")
+    reset()
+
+
+def test_bad_permission_mode_fails_closed() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main(["--claude-permission-mode", "bypassPermissions"],
+                         make_raw_run(record=rec))
+    assert_true(code not in (0, None), f"a permission-skipping mode must fail closed, got {code}")
+    assert_true("unsupported" in out.lower() and "permission-mode" in out.lower(),
+                "must report the unsupported permission mode")
+    assert_true(_claude_cmds(rec) == [], "Claude must not run with a rejected permission mode")
+    reset()
+
+
+def test_noop_run_fails_closed_even_if_pipeline_would_be_green() -> None:
+    # Claude exits 0 but changes nothing: a GREEN next-prompt must NOT rescue it.
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main([], make_raw_run(claude_makes_changes=False, record=rec))
+    assert_true(code not in (0, None), f"a no-op Claude run must fail closed, got {code}")
+    assert_true("made no changes" in out.lower(), "no-op message expected")
+    assert_true(str(ar.CLAUDE_STDOUT_LOG) in out, "the full-log path must be reported")
+    assert_true(_pipeline_cmds(rec) == [],
+                "relay pipeline must not run (and cannot rescue) a no-op")
+    reset()
+
+
+def test_real_change_proceeds_to_pipeline() -> None:
+    # a working-tree edit (no commit) is a real change -> proceed to re-evaluation.
+    reset(); write_prompt(GREEN_PROMPT)
+    rec: list = []
+    code, out = run_main([], make_raw_run(claude_change_kind="worktree", record=rec))
+    assert_true(code == 0, f"a real worktree change should proceed, got {code}")
+    assert_true(_pipeline_cmds(rec), "the relay pipeline must run after a real change")
+    assert_true("proceeding to re-evaluation" in out.lower(),
+                "the runner must announce it is proceeding after real changes")
+    reset()
+
+
+def test_claude_logs_written_under_tasks() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    code, _ = run_main([], make_raw_run(claude_stdout="STDOUT-MARKER\nmore",
+                                        claude_stderr="STDERR-MARKER"))
+    assert_true(code == 0, f"GREEN run should succeed, got {code}")
+    assert_true(ar.CLAUDE_STDOUT_LOG.parent == ar.TASKS, "stdout log must live under tasks/")
+    assert_true(ar.CLAUDE_STDERR_LOG.parent == ar.TASKS, "stderr log must live under tasks/")
+    assert_true(ar.CLAUDE_STDOUT_LOG.exists() and ar.CLAUDE_STDERR_LOG.exists(),
+                "Claude stdout/stderr logs must be written")
+    assert_true("STDOUT-MARKER" in ar.CLAUDE_STDOUT_LOG.read_text(encoding="utf-8"),
+                "stdout log must contain Claude stdout")
+    assert_true("STDERR-MARKER" in ar.CLAUDE_STDERR_LOG.read_text(encoding="utf-8"),
+                "stderr log must contain Claude stderr")
+    reset()
+
+
+def test_failed_claude_prints_safe_tail() -> None:
+    reset(); write_prompt(GREEN_PROMPT)
+    code, out = run_main([], make_raw_run(claude_rc=3, claude_stdout="OUT-TAIL-LINE",
+                                          claude_stderr="ERR-TAIL-LINE"))
+    assert_true(code not in (0, None), f"a non-zero Claude rc must fail closed, got {code}")
+    assert_true("OUT-TAIL-LINE" in out and "ERR-TAIL-LINE" in out,
+                "a safe stdout/stderr tail must be printed on failure")
+    assert_true(str(ar.CLAUDE_STDOUT_LOG) in out, "the full-log path must be reported on failure")
+    reset()
+
+
 def main() -> None:
     tests = [
         test_missing_claude_cli_fails_closed,
@@ -505,6 +653,14 @@ def main() -> None:
         test_env_var_overrides_default,
         test_missing_configured_command_fails_closed_with_path,
         test_unsupported_configured_command_fails_closed,
+        test_default_includes_accept_edits_permission_mode,
+        test_permission_mode_default_is_allowed,
+        test_permission_mode_plan_allowed_but_noop_fails_closed,
+        test_bad_permission_mode_fails_closed,
+        test_noop_run_fails_closed_even_if_pipeline_would_be_green,
+        test_real_change_proceeds_to_pipeline,
+        test_claude_logs_written_under_tasks,
+        test_failed_claude_prints_safe_tail,
     ]
 
     passed = 0

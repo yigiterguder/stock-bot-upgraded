@@ -13,6 +13,16 @@ It is deliberately conservative:
     a non-interactive mode (``--print`` / ``--prompt`` / ``-p``) actually exists.
     If not, it fails closed and reports the missing capability — it never fakes
     automation.
+  * **Edit-capable but never permission-skipping.** The Claude run uses a safe,
+    edit-capable permission mode (default ``acceptEdits``; ``default`` and ``plan``
+    are the only other choices) so Claude can actually modify the repo
+    non-interactively. It never uses a permission-skipping mode of any kind.
+  * **No-op detection.** After Claude returns, the runner compares git state
+    before vs after. If Claude exits 0 but produced no working-tree change and no
+    new local commit, the run is a false success: it fails closed (the relay
+    pipeline's GREEN verdict is never accepted on a no-op). Claude's stdout/stderr
+    are always written under ``ai_relay/tasks/`` and a safe tail is printed on
+    failure.
   * **Bounded.** ``--max-iterations`` defaults to 1 and is hard-capped at
     ``MAX_ITER_CAP`` (a larger value is clamped, ``< 1`` fails closed); the loop
     can never run indefinitely.
@@ -46,6 +56,7 @@ Run:  python ai_relay/autonomous_runner.py                       (DRY-RUN, 1 ite
       python ai_relay/autonomous_runner.py --max-iterations 3    (DRY-RUN, up to 3)
       python ai_relay/autonomous_runner.py --real-review         (billed relay review)
       python ai_relay/autonomous_runner.py --claude-cmd claude.cmd   (explicit CLI)
+      python ai_relay/autonomous_runner.py --claude-permission-mode plan  (no edits)
 """
 
 from __future__ import annotations
@@ -70,6 +81,12 @@ PIPELINE = BASE / "relay_pipeline.py"
 OPERATOR = BASE / "relay_operator.py"
 RUN_ANALYSIS = "run_analysis.py"
 
+# Claude's raw stdout/stderr from the last non-interactive run, written under the
+# gitignored tasks dir so the operator can inspect a no-op / failed run in full.
+CLAUDE_STDOUT_LOG = TASKS / "claude_last_run_stdout.txt"
+CLAUDE_STDERR_LOG = TASKS / "claude_last_run_stderr.txt"
+LOG_TAIL_LINES = 20
+
 # The Claude Code CLI command. Overridable for unusual installs, but never an
 # arbitrary command: only its --help and non-interactive modes are allowlisted.
 # The active command is resolved in main() (see resolve_claude_command) following
@@ -87,6 +104,13 @@ CLAUDE_BIN = DEFAULT_CLAUDE_CMD
 WINDOWS_CLAUDE_CANDIDATES = ("claude.cmd", "claude.exe", "claude.bat", "claude")
 
 NONINTERACTIVE_FLAGS = ("--print", "--prompt", "-p")
+
+# Edit-capable Claude permission modes the runner may select. This is a strict
+# whitelist: only these three are ever passed, so no permission-skipping mode can
+# be selected by the runner (the unsafe modes are simply never in this list).
+PERMISSION_MODE_FLAG = "--permission-mode"
+ALLOWED_PERMISSION_MODES = ("acceptEdits", "default", "plan")
+DEFAULT_PERMISSION_MODE = "acceptEdits"
 
 MAX_ITER_CAP = 3
 DEFAULT_ITERATIONS = 1
@@ -197,7 +221,18 @@ def _is_claude(cmd: list[str]) -> bool:
         return False
     if cmd[1:] == ["--help"]:
         return True
-    return len(cmd) >= 2 and cmd[1] in NONINTERACTIVE_FLAGS
+    # non-interactive form: [bin, <flag>, *options, <prompt>]
+    if len(cmd) < 3 or cmd[1] not in NONINTERACTIVE_FLAGS:
+        return False
+    options = cmd[2:-1]  # everything between the flag and the trailing prompt
+    if not options:
+        return True
+    # the only option ever permitted is a safe, whitelisted --permission-mode.
+    return (
+        len(options) == 2
+        and options[0] == PERMISSION_MODE_FLAG
+        and options[1] in ALLOWED_PERMISSION_MODES
+    )
 
 
 def _is_git_readonly(cmd: list[str]) -> bool:
@@ -275,11 +310,24 @@ def ensure_no_stop_lock() -> None:
         fail_closed("STOP.lock present — hard stop; human approval required")
 
 
-def ensure_clean_git() -> None:
+def git_status_short() -> str:
+    """Return the porcelain working-tree status (fail closed if git errors)."""
     cp = _run(["git", "status", "--short"])
     if cp.returncode != 0:
         fail_closed("`git status` failed")
-    dirty = (cp.stdout or "").strip()
+    return (cp.stdout or "").strip()
+
+
+def git_head() -> str:
+    """Return the current HEAD commit sha, or '' if it cannot be read."""
+    cp = _run(["git", "log", "-1", "--format=%H"])
+    if cp.returncode != 0:
+        return ""
+    return (cp.stdout or "").strip()
+
+
+def ensure_clean_git() -> None:
+    dirty = git_status_short()
     if dirty:
         fail_closed("unexpected dirty git status before iteration:\n" + dirty)
 
@@ -293,10 +341,43 @@ def read_next_prompt() -> str:
     return text
 
 
-def run_claude(flag: str, prompt: str) -> None:
-    cp = _run([CLAUDE_BIN, flag, prompt])
+def _tail(text: str, n: int = LOG_TAIL_LINES) -> str:
+    lines = (text or "").splitlines()
+    return "\n".join(lines[-n:])
+
+
+def _write_claude_logs(cp: subprocess.CompletedProcess) -> None:
+    """Persist Claude's full stdout/stderr under the gitignored tasks dir."""
+    TASKS.mkdir(parents=True, exist_ok=True)
+    CLAUDE_STDOUT_LOG.write_text(cp.stdout or "", encoding="utf-8")
+    CLAUDE_STDERR_LOG.write_text(cp.stderr or "", encoding="utf-8")
+
+
+def _print_claude_tail(cp: subprocess.CompletedProcess) -> None:
+    """Print a bounded, safe tail of Claude's output plus the full-log paths."""
+    print(f"---- claude stdout (last {LOG_TAIL_LINES} lines) ----")
+    print(_tail(cp.stdout))
+    print(f"---- claude stderr (last {LOG_TAIL_LINES} lines) ----")
+    print(_tail(cp.stderr))
+    print(f"Full Claude logs: {CLAUDE_STDOUT_LOG} , {CLAUDE_STDERR_LOG}")
+
+
+def build_claude_cmd(flag: str, prompt: str, permission_mode: str) -> list[str]:
+    """The non-interactive Claude invocation: flags first, prompt last."""
+    return [CLAUDE_BIN, flag, PERMISSION_MODE_FLAG, permission_mode, prompt]
+
+
+def run_claude(flag: str, prompt: str, permission_mode: str) -> subprocess.CompletedProcess:
+    """Run Claude non-interactively, persist its logs, fail closed on a bad rc."""
+    cp = _run(build_claude_cmd(flag, prompt, permission_mode))
+    _write_claude_logs(cp)
     if cp.returncode != 0:
-        fail_closed(f"Claude Code non-interactive run failed (rc={cp.returncode})")
+        _print_claude_tail(cp)
+        fail_closed(
+            f"Claude Code non-interactive run failed (rc={cp.returncode}); "
+            f"see {CLAUDE_STDOUT_LOG} , {CLAUDE_STDERR_LOG}"
+        )
+    return cp
 
 
 def discover_verifiers() -> list[Path]:
@@ -373,13 +454,19 @@ def effective_iterations(requested: int) -> int:
 # --------------------------------------------------------------------------- #
 # the bounded autonomous loop
 # --------------------------------------------------------------------------- #
-def run_autonomous(*, real_review: bool = False, max_iterations: int = DEFAULT_ITERATIONS) -> int:
+def run_autonomous(
+    *,
+    real_review: bool = False,
+    max_iterations: int = DEFAULT_ITERATIONS,
+    permission_mode: str = DEFAULT_PERMISSION_MODE,
+) -> int:
     total = effective_iterations(max_iterations)
     flag = detect_claude_noninteractive()
 
     print("=" * 72)
     print(f" AI RELAY AUTONOMOUS RUNNER — review mode: "
           f"{'REAL (billed)' if real_review else 'DRY-RUN'}  (max {total} iteration(s))")
+    print(f" Claude permission mode: {permission_mode}")
     print("=" * 72)
 
     for i in range(1, total + 1):
@@ -391,10 +478,26 @@ def run_autonomous(*, real_review: bool = False, max_iterations: int = DEFAULT_I
 
         # feed the current next prompt to Claude Code non-interactively
         prompt = read_next_prompt()
-        print(f"[iter {i}] feeding next prompt to Claude Code ({flag})...")
-        run_claude(flag, prompt)
+        before_head = git_head()
+        print(f"[iter {i}] feeding next prompt to Claude Code ({flag}, {permission_mode})...")
+        cp = run_claude(flag, prompt, permission_mode)
 
-        # re-evaluate the repo with the existing tooling
+        # A clean exit is NOT enough: Claude must actually have changed the repo
+        # (working-tree changes) or made a local commit. Otherwise this is a
+        # false success and we must not let the relay pipeline report GREEN.
+        after_status = git_status_short()
+        after_head = git_head()
+        made_changes = bool(after_status) or (after_head != before_head)
+        if not made_changes:
+            _print_claude_tail(cp)
+            fail_closed(
+                "Claude run completed but made no changes (no working-tree changes "
+                f"and no new local commit); full logs: {CLAUDE_STDOUT_LOG} , "
+                f"{CLAUDE_STDERR_LOG}"
+            )
+        print(f"[iter {i}] Claude made repo changes — proceeding to re-evaluation.")
+
+        # re-evaluate the repo with the existing tooling (only after real changes)
         print(f"[iter {i}] running verifiers, analysis, relay pipeline, show-next...")
         run_all_verifiers()
         run_run_analysis()
@@ -443,13 +546,31 @@ def main(argv: Optional[list[str]] = None) -> int:
         "claude.cmd/claude.exe/claude.bat/claude is used (never a .ps1 shim); "
         f"otherwise '{DEFAULT_CLAUDE_CMD}'. A configured-but-missing command fails closed.",
     )
+    parser.add_argument(
+        "--claude-permission-mode", default=DEFAULT_PERMISSION_MODE, metavar="MODE",
+        help=f"Claude permission mode (default {DEFAULT_PERMISSION_MODE}). Allowed: "
+        f"{', '.join(ALLOWED_PERMISSION_MODES)}. acceptEdits lets Claude edit the repo "
+        "non-interactively; plan makes no edits (a no-op then fails closed). Any other "
+        "value is rejected fail-closed; no permission-skipping mode is ever accepted.",
+    )
     args = parser.parse_args(argv)
+
+    permission_mode = args.claude_permission_mode
+    if permission_mode not in ALLOWED_PERMISSION_MODES:
+        fail_closed(
+            f"unsupported --claude-permission-mode {permission_mode!r}; "
+            f"allowed: {', '.join(ALLOWED_PERMISSION_MODES)}"
+        )
 
     global CLAUDE_BIN
     CLAUDE_BIN = select_claude_command(args.claude_cmd)
     print(f"Claude Code command: {CLAUDE_BIN}")
 
-    return run_autonomous(real_review=args.real_review, max_iterations=args.max_iterations)
+    return run_autonomous(
+        real_review=args.real_review,
+        max_iterations=args.max_iterations,
+        permission_mode=permission_mode,
+    )
 
 
 if __name__ == "__main__":

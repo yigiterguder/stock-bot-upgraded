@@ -193,6 +193,7 @@ python ai_relay/autonomous_runner.py                     # DRY-RUN review, 1 ite
 python ai_relay/autonomous_runner.py --max-iterations 3  # up to the hard cap (3)
 python ai_relay/autonomous_runner.py --real-review       # billed relay review (maps to --yes-real)
 python ai_relay/autonomous_runner.py --claude-cmd claude.cmd   # pin the Claude CLI explicitly
+python ai_relay/autonomous_runner.py --claude-permission-mode plan   # let Claude plan, make no edits
 ```
 
 **Windows-safe Claude CLI resolution.** The runner launches Claude with
@@ -212,9 +213,26 @@ is never bypassed). If you must use a `.ps1`, pass it explicitly via
 `--claude-cmd`.
 
 Per iteration it: checks the tree is clean and `STOP.lock` is absent → reads
-`claude_next_prompt.md` → feeds it to Claude Code (`claude --print/--prompt/-p`)
-→ runs all `verify_*.py`, `run_analysis.py`, the relay pipeline, and
-`relay_operator show-next` → then acts on the verdict.
+`claude_next_prompt.md` → feeds it to Claude Code
+(`claude --print/--prompt/-p --permission-mode <mode>`) → **confirms Claude
+actually changed the repo** → runs all `verify_*.py`, `run_analysis.py`, the relay
+pipeline, and `relay_operator show-next` → then acts on the verdict.
+
+**Edit-capable permission mode.** Claude is invoked with a safe, edit-capable
+permission mode so it can modify the repo non-interactively. The default is
+`acceptEdits`; `--claude-permission-mode` accepts only `acceptEdits`, `default`,
+or `plan` (any other value fails closed), and a permission-skipping mode is never
+used. `plan` lets Claude plan without editing — which then trips the no-op guard
+below.
+
+**No-op guard (no false GREEN).** A clean Claude exit is not enough. The runner
+snapshots git state before and after the Claude run; if Claude exits 0 but made
+**no working-tree change and no new local commit**, the run is a false success and
+**fails closed** with `Claude run completed but made no changes` — the relay
+pipeline's GREEN verdict is never accepted on a no-op. The verifiers, analysis,
+and pipeline run **only after** a real change. Claude's full stdout/stderr are
+always written to the gitignored `ai_relay/tasks/claude_last_run_stdout.txt` and
+`ai_relay/tasks/claude_last_run_stderr.txt`, and a safe tail is printed on failure.
 
 Safety:
 
@@ -274,6 +292,8 @@ following paths are gitignored:
   - `relay_action_summary.md`
   - `relay_pipeline_status.md`
   - `claude_next_prompt.md`
+  - `claude_last_run_stdout.txt` — the autonomous runner's last Claude stdout
+  - `claude_last_run_stderr.txt` — the autonomous runner's last Claude stderr
 - `ai_relay/logs/` — e.g. `audit_log.md`
 - `ai_relay/STOP.lock` — the safety stop sentinel
 
