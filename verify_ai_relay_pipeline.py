@@ -375,7 +375,10 @@ def test_real_flag_delegates_to_openai_path_mocked() -> None:
     pl.orv.build_openai_client = lambda: SimpleNamespace()  # never import openai
     pl.orv.call_openai = fake_call
     try:
-        with Patches(step_verifier_summary=_stub_verifier_summary_ok()):
+        # interactive stdin + exact "REAL" confirmation -> proceeds
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok(),
+                     _stdin_is_interactive=lambda: True,
+                     _prompt_confirmation=lambda: "REAL"):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 code = pl.main(["--real"])
@@ -395,6 +398,99 @@ def test_real_flag_delegates_to_openai_path_mocked() -> None:
     assert_true("openai" not in sys.modules, "the OpenAI SDK must not be imported when mocked")
     status = PIPELINE_STATUS.read_text(encoding="utf-8")
     assert_true("REAL" in status, "status file must say REAL for a --real run")
+    reset()
+
+
+def _record_openai_call(captured: dict):
+    """Patch orv so any OpenAI call is recorded (and never hits the network)."""
+    def fake_call(prompt, *, dry_run, client):
+        captured["called"] = True
+        return "1. Classification: GREEN\n3. Local commit safe: yes"
+    return fake_call
+
+
+def test_real_without_confirmation_fails_closed() -> None:
+    reset()
+    os.environ["OPENAI_API_KEY"] = "dummy-openai"
+    captured: dict = {}
+    saved_build = pl.orv.build_openai_client
+    saved_callfn = pl.orv.call_openai
+    pl.orv.build_openai_client = lambda: SimpleNamespace()
+    pl.orv.call_openai = _record_openai_call(captured)
+    vs_ran = []
+    try:
+        # non-interactive stdin: REAL must fail closed before any step/OpenAI call
+        with Patches(step_verifier_summary=lambda: vs_ran.append("vs") or pl.StepResult("verifier_summary", True, "x"),
+                     _stdin_is_interactive=lambda: False):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = expect_exit(lambda: pl.main(["--real"]))
+    finally:
+        pl.orv.build_openai_client = saved_build
+        pl.orv.call_openai = saved_callfn
+        os.environ.pop("OPENAI_API_KEY", None)
+
+    assert_true(code not in (0, "NO_EXIT"), f"--real without confirmation must fail closed, got {code}")
+    assert_true(not captured.get("called"), "no OpenAI call may happen without confirmation")
+    assert_true(vs_ran == [], "no pipeline step may run when confirmation is absent")
+    assert_true("FAIL-CLOSED" in buf.getvalue(), "a clear fail-closed message must be printed")
+    reset()
+
+
+def test_real_wrong_confirmation_fails_closed() -> None:
+    reset()
+    os.environ["OPENAI_API_KEY"] = "dummy-openai"
+    captured: dict = {}
+    saved_build = pl.orv.build_openai_client
+    saved_callfn = pl.orv.call_openai
+    pl.orv.build_openai_client = lambda: SimpleNamespace()
+    pl.orv.call_openai = _record_openai_call(captured)
+    try:
+        # interactive but a wrong answer -> fail closed before any OpenAI call
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok(),
+                     _stdin_is_interactive=lambda: True,
+                     _prompt_confirmation=lambda: "yes"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = expect_exit(lambda: pl.main(["--real"]))
+    finally:
+        pl.orv.build_openai_client = saved_build
+        pl.orv.call_openai = saved_callfn
+        os.environ.pop("OPENAI_API_KEY", None)
+
+    assert_true(code not in (0, "NO_EXIT"), f"wrong confirmation must fail closed, got {code}")
+    assert_true(not captured.get("called"), "no OpenAI call may happen on wrong confirmation")
+    assert_true("FAIL-CLOSED" in buf.getvalue(), "a clear fail-closed message must be printed")
+    reset()
+
+
+def test_yes_real_override_proceeds_mocked() -> None:
+    reset()
+    os.environ["OPENAI_API_KEY"] = "dummy-openai"
+    captured: dict = {}
+    saved_build = pl.orv.build_openai_client
+    saved_callfn = pl.orv.call_openai
+    pl.orv.build_openai_client = lambda: SimpleNamespace()
+    pl.orv.call_openai = _record_openai_call(captured)
+    try:
+        # --yes-real is an explicit confirmation; no prompt, non-interactive is fine
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok(),
+                     _stdin_is_interactive=lambda: False,
+                     _prompt_confirmation=lambda: (_ for _ in ()).throw(
+                         AssertionError("--yes-real must not prompt"))):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = pl.main(["--yes-real"])
+    finally:
+        pl.orv.build_openai_client = saved_build
+        pl.orv.call_openai = saved_callfn
+        os.environ.pop("OPENAI_API_KEY", None)
+
+    out = buf.getvalue()
+    assert_true(code == 0, f"--yes-real should proceed, got {code}")
+    assert_true(captured.get("called") is True, "--yes-real must reach the OpenAI review path")
+    assert_true("REAL" in out, "--yes-real is a REAL run; banner must say REAL")
+    assert_true("BILLED" in out, "--yes-real must clearly announce a billed call")
     reset()
 
 
@@ -442,6 +538,13 @@ def test_readme_documents_safe_default_and_real() -> None:
     assert_true("claude code pro" in low, "README must mention Claude Code Pro")
     assert_true("openai api billing" in low,
                 "README must state Pro is separate from OpenAI API billing")
+    # the REAL-mode confirmation guard is documented
+    assert_true("type" in low and "real" in low,
+                "README must document typing REAL to confirm a billed call")
+    assert_true("--yes-real" in text, "README must document the --yes-real override")
+    assert_true("billed" in low, "README must describe the real call as billed")
+    assert_true("fails closed" in low or "fail closed" in low or "fail-closed" in low,
+                "README must state REAL fails closed without confirmation")
 
 
 def main() -> None:
@@ -454,6 +557,9 @@ def main() -> None:
         test_next_prompt_failure_fails_closed,
         test_default_main_is_dry_run_no_key,
         test_real_flag_delegates_to_openai_path_mocked,
+        test_real_without_confirmation_fails_closed,
+        test_real_wrong_confirmation_fails_closed,
+        test_yes_real_override_proceeds_mocked,
         test_conflicting_flags_fail_closed,
         test_render_status_states_mode,
         test_readme_documents_safe_default_and_real,

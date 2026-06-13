@@ -73,9 +73,9 @@ single step.
 
 > **Cost-safe by default.** A bare `python ai_relay/relay_pipeline.py` is a
 > **free DRY-RUN** — it makes no OpenAI call. A real, billed OpenAI review
-> happens **only** when you pass the explicit `--real` flag. Passing both
-> `--real` and `--dry-run` is rejected (fail-closed) so intent is never
-> ambiguous.
+> happens **only** when you pass the explicit `--real` flag **and** confirm it by
+> typing exactly `REAL` at the prompt. Passing both `--real` and `--dry-run` is
+> rejected (fail-closed) so intent is never ambiguous.
 
 ### Default / dry run (no API key, no network, free)
 
@@ -98,6 +98,26 @@ The `--real` flag **calls the OpenAI API and consumes OpenAI API credit**. It
 requires `OPENAI_API_KEY` to be present in the environment and fails closed if it
 is missing. It still never calls Anthropic. The terminal banner and
 `relay_pipeline_status.md` both say **REAL**.
+
+**Explicit confirmation is required.** Before any OpenAI call, `--real` prompts:
+
+```
+About to make a BILLED OpenAI API call. Type REAL (all caps) to confirm:
+```
+
+You must type exactly `REAL`. Any other answer, an empty answer, or a
+non-interactive stdin **fails closed before any OpenAI call is made** — so a
+stray `--real` in a script or pipe can never silently spend credit.
+
+For deliberate non-interactive billed runs (e.g. automation), use the explicit
+override:
+
+```
+python ai_relay/relay_pipeline.py --yes-real     # BILLED: skips the prompt, implies --real
+```
+
+`--yes-real` is itself the confirmation; it is **billed** and must be passed
+intentionally. The free dry-run default and `--dry-run` never prompt.
 
 You can run a single step directly, e.g.:
 

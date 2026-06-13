@@ -30,10 +30,15 @@ Hard safety rules (mirror the rest of the subsystem):
     account-mode / readiness config or runtime.
 
 Cost-safe by default: a bare invocation is a DRY-RUN (no key, no network). A real
-OpenAI call happens only with an explicit --real flag.
+OpenAI call happens only with an explicit --real flag AND an explicit
+confirmation (typing exactly ``REAL`` at the prompt, or passing --yes-real for a
+non-interactive billed run). Without confirmation, REAL mode fails closed before
+any OpenAI call.
 
 Run:  python ai_relay/relay_pipeline.py            (default DRY-RUN; no key, no net)
-      python ai_relay/relay_pipeline.py --real      (real OpenAI; needs OPENAI_API_KEY)
+      python ai_relay/relay_pipeline.py --real      (real OpenAI; needs OPENAI_API_KEY;
+                                                     prompts to type REAL to confirm)
+      python ai_relay/relay_pipeline.py --yes-real  (real OpenAI, no prompt; BILLED)
 """
 
 from __future__ import annotations
@@ -68,6 +73,55 @@ _VERDICT_RE = re.compile(r"##\s*Verdict:\s*(PASS|FAIL)", re.IGNORECASE)
 def fail_closed(reason: str) -> "NoReturn":  # type: ignore[name-defined]
     print(f"RELAY-PIPELINE FAIL-CLOSED: {reason}")
     raise SystemExit(2)
+
+
+# --------------------------------------------------------------------------- #
+# REAL-mode confirmation guard (prevents accidental paid OpenAI usage)
+# --------------------------------------------------------------------------- #
+_CONFIRM_TOKEN = "REAL"
+_CONFIRM_PROMPT = (
+    "About to make a BILLED OpenAI API call. Type REAL (all caps) to confirm: "
+)
+
+
+def _stdin_is_interactive() -> bool:
+    """True only if stdin is an interactive TTY. Patchable in tests."""
+    try:
+        return bool(sys.stdin) and sys.stdin.isatty()
+    except (ValueError, OSError):  # pragma: no cover - defensive
+        return False
+
+
+def _prompt_confirmation() -> str:
+    """Read one confirmation line from stdin. Patchable in tests."""
+    return input(_CONFIRM_PROMPT)
+
+
+def require_real_confirmation(*, yes_real: bool) -> None:
+    """Fail closed unless the operator explicitly confirms a billed OpenAI call.
+
+    Confirmation is satisfied by either the explicit --yes-real override or by
+    typing exactly ``REAL`` at an interactive prompt. A non-interactive stdin,
+    a missing answer, or any other answer fails closed *before* any OpenAI call.
+    """
+    if yes_real:
+        print("--yes-real given: proceeding with a BILLED OpenAI API call.")
+        return
+    if not _stdin_is_interactive():
+        fail_closed(
+            "REAL mode needs interactive confirmation but stdin is not a TTY; "
+            "no OpenAI call made (pass --yes-real to confirm a billed call "
+            "non-interactively)"
+        )
+    try:
+        answer = _prompt_confirmation()
+    except EOFError:
+        fail_closed("no confirmation received (EOF); no OpenAI call made")
+    if answer.strip() != _CONFIRM_TOKEN:
+        fail_closed(
+            f"REAL confirmation not received (expected exactly {_CONFIRM_TOKEN!r}); "
+            "no OpenAI call made"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -284,14 +338,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="explicit dry-run (this is the default): no API key, no network",
     )
+    parser.add_argument(
+        "--yes-real",
+        action="store_true",
+        help="skip the interactive REAL confirmation and proceed with a BILLED "
+        "OpenAI API call (explicit, non-interactive override; implies --real)",
+    )
     args = parser.parse_args(argv)
+
+    # --yes-real is an explicit confirmation, so it implies --real.
+    real = args.real or args.yes_real
 
     # Cost-safe by default: only an explicit --real performs a real OpenAI call.
     # The two flags are mutually exclusive so intent is never ambiguous.
-    if args.real and args.dry_run:
-        fail_closed("--real and --dry-run are mutually exclusive; pass at most one")
+    if real and args.dry_run:
+        fail_closed("--real/--yes-real and --dry-run are mutually exclusive; pass at most one")
 
-    dry_run = not args.real
+    dry_run = not real
+
+    # Guard against accidental paid usage: REAL mode needs explicit confirmation
+    # BEFORE any step runs, so no OpenAI call can happen without it.
+    if not dry_run:
+        require_real_confirmation(yes_real=args.yes_real)
 
     result = run_pipeline(dry_run=dry_run)
     print_summary(result, dry_run=dry_run)
