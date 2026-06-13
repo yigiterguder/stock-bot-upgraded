@@ -162,6 +162,26 @@ The push-ready field is **informational only** — it never triggers a push, and
 missing optional inputs are shown explicitly rather than hidden. No model calls,
 no network, no API keys.
 
+### Bounded loop (surface the next prompt)
+
+`relay_loop.py` is a thin, **hard-capped** driver: it runs the pipeline (via a
+direct function call — no shell) and, after each successful run, prints the
+generated Claude next-action prompt copy-ready.
+
+```
+python ai_relay/relay_loop.py                      # default DRY-RUN, 1 iteration
+python ai_relay/relay_loop.py --max-iterations 3   # DRY-RUN, up to the hard cap (3)
+python ai_relay/relay_loop.py --real               # billed; prompts to type REAL per iteration
+```
+
+It defaults to DRY-RUN and delegates the `--real` / `--yes-real` confirmation to
+the pipeline unchanged. Iterations are capped at **3** (a larger value is clamped,
+`< 1` fails closed), so it can never run indefinitely. It **stops fail-closed**
+(non-zero) if the pipeline fails, if the next prompt is missing/empty, or if the
+prompt is anything other than an explicit GREEN/PROCEED continue-prompt
+(HOLD/ESCALATE/hard-stop). It only prints — it never runs Claude Code commands,
+edits files, or pushes.
+
 ---
 
 ## Escalation behaviour: GREEN / YELLOW / RED
