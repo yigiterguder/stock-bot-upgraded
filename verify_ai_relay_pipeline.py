@@ -50,6 +50,7 @@ PACKET = pl.rp.PACKET
 REVIEW = pl.orv.REVIEW
 ACTION_SUMMARY = pl.rc.SUMMARY
 VS_SUMMARY = pl.vs.SUMMARY
+NEXT_PROMPT = pl.cnp.PROMPT
 
 
 # --------------------------------------------------------------------------- #
@@ -62,7 +63,7 @@ def assert_true(condition: bool, message: str) -> None:
 
 def reset() -> None:
     TASKS.mkdir(parents=True, exist_ok=True)
-    for p in (PIPELINE_STATUS, PACKET, REVIEW, ACTION_SUMMARY, VS_SUMMARY):
+    for p in (PIPELINE_STATUS, PACKET, REVIEW, ACTION_SUMMARY, VS_SUMMARY, NEXT_PROMPT):
         p.unlink(missing_ok=True)
     # never leave a STOP.lock from a guarded step
     (AI_RELAY / "STOP.lock").unlink(missing_ok=True)
@@ -124,12 +125,15 @@ def test_dry_run_pipeline_no_keys_no_network() -> None:
                 os.environ[k] = v
 
     assert_true(result.ok, f"dry-run pipeline should succeed, steps={[(s.name, s.ok) for s in result.steps]}")
-    assert_true(len(result.steps) == 4, f"all 4 steps should run, got {len(result.steps)}")
+    assert_true(len(result.steps) == 5, f"all 5 steps should run, got {len(result.steps)}")
+    assert_true([s.name for s in result.steps][-1] == "claude_next_prompt",
+                "claude_next_prompt must be the final step")
     assert_true(result.effective_verdict == pl.rc.GREEN,
                 f"benign dry-run review should be GREEN, got {result.effective_verdict}")
     assert_true("PROCEED" in (result.recommended_action or ""), "expected a PROCEED recommendation")
-    assert_true(PIPELINE_STATUS.exists() and REVIEW.exists() and ACTION_SUMMARY.exists(),
-                "component + status outputs must exist")
+    assert_true(PIPELINE_STATUS.exists() and REVIEW.exists() and ACTION_SUMMARY.exists()
+                and NEXT_PROMPT.exists(),
+                "component + status + next-prompt outputs must exist")
     # No model/network SDKs imported by a dry run.
     for mod in ("openai", "anthropic", "requests"):
         assert_true(mod not in sys.modules, f"{mod} must not be imported in a dry-run pipeline")
@@ -210,6 +214,52 @@ def test_real_mode_delegates_to_openai_module_mocked() -> None:
     assert_true(result.effective_verdict == pl.rc.GREEN, "consumer verdict should be GREEN")
 
 
+def test_next_prompt_runs_after_consumer_and_is_mentioned() -> None:
+    reset()
+    with Patches(step_verifier_summary=_stub_verifier_summary_ok()):
+        result = pl.run_pipeline(dry_run=True, generated_at="t")
+
+    names = [s.name for s in result.steps]
+    assert_true("relay_consumer" in names and "claude_next_prompt" in names,
+                "both consumer and next-prompt steps must run")
+    assert_true(names.index("claude_next_prompt") == names.index("relay_consumer") + 1,
+                "next-prompt step must run immediately after the relay consumer")
+    # the next-prompt component actually produced its file via delegation
+    assert_true(NEXT_PROMPT.exists(), "the pipeline must write claude_next_prompt.md")
+    out = NEXT_PROMPT.read_text(encoding="utf-8")
+    assert_true("next smallest GREEN task" in out, "GREEN run should yield a continue-GREEN prompt")
+    # the result is mentioned in both the terminal summary and the status file
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pl.print_summary(result, dry_run=True)
+    assert_true("Claude next prompt:" in buf.getvalue(), "terminal summary must mention the next prompt")
+    status = PIPELINE_STATUS.read_text(encoding="utf-8")
+    assert_true("claude_next_prompt" in status, "status file must mention the next-prompt step")
+    assert_true("claude_next_prompt.md" in status, "status file must name the produced prompt file")
+    reset()
+
+
+def test_next_prompt_failure_fails_closed() -> None:
+    reset()
+    # Make the delegated next-prompt component report a fail-closed rc=2.
+    saved_gen = pl.cnp.generate
+    pl.cnp.generate = lambda **kwargs: (pl.cnp.PROMPT, 2)
+    try:
+        with Patches(step_verifier_summary=_stub_verifier_summary_ok()):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = pl.main([])          # default dry-run
+    finally:
+        pl.cnp.generate = saved_gen
+
+    assert_true(code == 2, f"a next-prompt fail-closed must make main exit non-zero, got {code}")
+    status = PIPELINE_STATUS.read_text(encoding="utf-8")
+    assert_true("Overall: FAILED" in status, "status must record the failed pipeline")
+    last = status  # the failing step appears as a FAIL line
+    assert_true("[FAIL] claude_next_prompt" in last, "the next-prompt step must be marked FAIL")
+    reset()
+
+
 def test_source_has_no_anthropic_or_shell_surface() -> None:
     import re
 
@@ -227,13 +277,12 @@ def test_source_has_no_anthropic_or_shell_surface() -> None:
 
 
 def test_outputs_only_under_tasks_and_status_gitignored() -> None:
-    for p in (PIPELINE_STATUS, PACKET, REVIEW, ACTION_SUMMARY, VS_SUMMARY):
+    for p in (PIPELINE_STATUS, PACKET, REVIEW, ACTION_SUMMARY, VS_SUMMARY, NEXT_PROMPT):
         assert_true(p.parent == TASKS, f"output not under ai_relay/tasks/: {p}")
-    code = subprocess.run(
-        ["git", "check-ignore", "-q", "ai_relay/tasks/relay_pipeline_status.md"],
-        cwd=str(ROOT),
-    ).returncode
-    assert_true(code == 0, "ai_relay/tasks/relay_pipeline_status.md must be gitignored")
+    for rel in ("ai_relay/tasks/relay_pipeline_status.md",
+                "ai_relay/tasks/claude_next_prompt.md"):
+        code = subprocess.run(["git", "check-ignore", "-q", rel], cwd=str(ROOT)).returncode
+        assert_true(code == 0, f"{rel} must be gitignored")
 
 
 def test_output_summary_includes_verdict_and_action() -> None:
@@ -401,6 +450,8 @@ def main() -> None:
         test_step_failure_stops_later_steps,
         test_missing_packet_fails_closed_through_components,
         test_real_mode_delegates_to_openai_module_mocked,
+        test_next_prompt_runs_after_consumer_and_is_mentioned,
+        test_next_prompt_failure_fails_closed,
         test_default_main_is_dry_run_no_key,
         test_real_flag_delegates_to_openai_path_mocked,
         test_conflicting_flags_fail_closed,

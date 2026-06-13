@@ -52,14 +52,17 @@ The relay is a chain of small local tools. Each writes exactly one output under
 5. **`relay_consumer.py`** classifies the review locally with the escalation
    policy and writes the action summary
    → `ai_relay/tasks/relay_action_summary.md`.
-6. **`relay_pipeline.py`** runs the whole sequence (steps 2→5) in order and
-   writes a final status
-   → `ai_relay/tasks/relay_pipeline_status.md`.
-7. **`claude_next_prompt.py`** (optional, after the pipeline) turns the action
-   summary into a verdict-appropriate next-action prompt for Claude Code
+6. **`claude_next_prompt.py`** turns the action summary into a
+   verdict-appropriate next-action prompt for Claude Code
    → `ai_relay/tasks/claude_next_prompt.md`. GREEN → continue the next smallest
    GREEN task only; YELLOW → stop and ask the user; RED or an unreadable summary
    → hard stop. It reads only local files (no network, no API keys).
+7. **`relay_pipeline.py`** runs the whole sequence (steps 2→6) in order — ending
+   with the Claude next-prompt — and writes a final status
+   → `ai_relay/tasks/relay_pipeline_status.md`. If any step fails (including the
+   next-prompt step) the pipeline stops fail-closed. You can also run
+   `claude_next_prompt.py` standalone to regenerate the prompt from an existing
+   action summary.
 
 You normally just run the pipeline; the individual scripts exist for debugging a
 single step.

@@ -7,11 +7,12 @@ adds no review/classification logic of its own; it only sequences existing
 pieces and fails closed the moment one of them does.
 
 Order of steps (each delegates to an existing module):
-  1. verifier summary   -> ai_relay/verifier_summary.py   (local checks, no net)
-  2. review packet       -> ai_relay/review_packet.py       (read-only git, no net)
-  3. OpenAI review        -> ai_relay/openai_review.py       (the ONLY OpenAI path)
-  4. relay consumer       -> ai_relay/relay_consumer.py      (local classify, no net)
-  5. final action summary -> ai_relay/tasks/relay_pipeline_status.md (this file)
+  1. verifier summary    -> ai_relay/verifier_summary.py    (local checks, no net)
+  2. review packet        -> ai_relay/review_packet.py        (read-only git, no net)
+  3. OpenAI review         -> ai_relay/openai_review.py        (the ONLY OpenAI path)
+  4. relay consumer        -> ai_relay/relay_consumer.py       (local classify, no net)
+  5. Claude next prompt    -> ai_relay/claude_next_prompt.py   (local prompt, no net)
+  6. final pipeline status -> ai_relay/tasks/relay_pipeline_status.md (this file)
 
 Hard safety rules (mirror the rest of the subsystem):
   * --dry-run needs no API key and makes no network call; OpenAI is reached ONLY
@@ -54,10 +55,11 @@ PIPELINE_STATUS = TASKS / "relay_pipeline_status.md"   # this runner's own outpu
 # Existing components (all local; none reach Anthropic). Imported from the
 # sibling ai_relay package directory.
 sys.path.insert(0, str(BASE))
-import verifier_summary as vs   # noqa: E402
-import review_packet as rp      # noqa: E402
-import openai_review as orv     # noqa: E402
-import relay_consumer as rc     # noqa: E402
+import verifier_summary as vs       # noqa: E402
+import review_packet as rp          # noqa: E402
+import openai_review as orv         # noqa: E402
+import relay_consumer as rc         # noqa: E402
+import claude_next_prompt as cnp    # noqa: E402
 
 
 _VERDICT_RE = re.compile(r"##\s*Verdict:\s*(PASS|FAIL)", re.IGNORECASE)
@@ -144,8 +146,24 @@ def step_relay_consumer() -> StepResult:
     )
 
 
+def step_claude_next_prompt() -> StepResult:
+    """Step 5: generate Claude Code's next-action prompt from the action summary.
+
+    Delegates wholly to claude_next_prompt.py (no parsing/mapping duplicated
+    here). That component returns rc=2 fail-closed if the summary is unreadable;
+    we surface that as a step failure so the pipeline stops fail-closed.
+    """
+    try:
+        path, rc = cnp.generate()
+    except SystemExit as exc:
+        return StepResult("claude_next_prompt", False, f"fail-closed (exit={exc.code})")
+    ok = rc == 0 and path.exists()
+    detail = f"prompt written ({path.name})" if ok else f"fail-closed (rc={rc})"
+    return StepResult("claude_next_prompt", ok, detail)
+
+
 # --------------------------------------------------------------------------- #
-# final action summary (step 5)
+# final pipeline status (step 6)
 # --------------------------------------------------------------------------- #
 def render_status(result: PipelineResult, *, dry_run: bool,
                   generated_at: Optional[str] = None) -> str:
@@ -195,7 +213,7 @@ def run_pipeline(
     openai_client: Optional[Any] = None,
     generated_at: Optional[str] = None,
 ) -> PipelineResult:
-    """Run steps 1-4 in order, stopping at the first failure, then write step 5.
+    """Run steps 1-5 in order, stopping at the first failure, then write step 6.
 
     Returns a PipelineResult; never raises for a step failure (the failure is
     recorded and later steps are skipped). main() maps a non-ok result to a
@@ -203,8 +221,8 @@ def run_pipeline(
     """
     result = PipelineResult()
 
-    # Steps 1, 2, 4 take no args; step 3 needs the mode/client. Run in order and
-    # stop the moment one is not ok.
+    # Steps 1, 2, 4, 5 take no args; step 3 needs the mode/client. Run in order
+    # and stop the moment one is not ok.
     s1 = step_verifier_summary()
     result.steps.append(s1)
     if s1.ok:
@@ -219,6 +237,8 @@ def run_pipeline(
                 if s4.ok:
                     result.effective_verdict = s4.verdict
                     result.recommended_action = s4.action
+                    s5 = step_claude_next_prompt()
+                    result.steps.append(s5)
 
     write_status(result, dry_run=dry_run, generated_at=generated_at)
     return result
@@ -241,6 +261,7 @@ def print_summary(result: PipelineResult, *, dry_run: bool) -> None:
     print(line("OpenAI review:", "openai_review"))
     print(f"  {'effective verdict:':<18} {result.effective_verdict or '(not reached)'}")
     print(f"  {'recommended action:':<18} {result.recommended_action or '(not reached)'}")
+    print(line("Claude next prompt:", "claude_next_prompt"))
     print("=" * 72)
     print(f"  OVERALL: {'OK' if result.ok else 'FAILED'}")
     print(f"  status file: {PIPELINE_STATUS}")
