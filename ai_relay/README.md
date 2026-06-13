@@ -192,7 +192,24 @@ repo, so you no longer copy/paste Claude ↔ ChatGPT by hand.
 python ai_relay/autonomous_runner.py                     # DRY-RUN review, 1 iteration
 python ai_relay/autonomous_runner.py --max-iterations 3  # up to the hard cap (3)
 python ai_relay/autonomous_runner.py --real-review       # billed relay review (maps to --yes-real)
+python ai_relay/autonomous_runner.py --claude-cmd claude.cmd   # pin the Claude CLI explicitly
 ```
+
+**Windows-safe Claude CLI resolution.** The runner launches Claude with
+`shell=False`, so it needs a directly-executable command — not the bare `claude`
+shim or a `claude.ps1`. The command is resolved with this precedence:
+
+1. `--claude-cmd <path-or-command>`
+2. the `AI_RELAY_CLAUDE_CMD` environment variable
+3. on Windows, the first existing of `claude.cmd` → `claude.exe` → `claude.bat`
+   → `claude` (a `.ps1` shim is **never** auto-selected)
+4. the default `claude`
+
+A configured-but-missing command (via `--claude-cmd` or `AI_RELAY_CLAUDE_CMD`)
+**fails closed with the exact attempted command/path**. A resolved command whose
+`--help` exposes no non-interactive mode also fails closed (capability detection
+is never bypassed). If you must use a `.ps1`, pass it explicitly via
+`--claude-cmd`.
 
 Per iteration it: checks the tree is clean and `STOP.lock` is absent → reads
 `claude_next_prompt.md` → feeds it to Claude Code (`claude --print/--prompt/-p`)

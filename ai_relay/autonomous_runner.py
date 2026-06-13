@@ -36,9 +36,16 @@ It is deliberately conservative:
     pushes, and changes no trading / config / risk / order / broker / live /
     account / readiness behaviour.
 
+The Claude CLI command is resolved Windows-safely (shell=False everywhere):
+``--claude-cmd`` > ``AI_RELAY_CLAUDE_CMD`` > a Windows auto-detect that prefers
+``claude.cmd`` / ``claude.exe`` / ``claude.bat`` over a bare ``claude`` (and never
+auto-selects a ``claude.ps1`` shim) > the default ``claude``. A configured-but-
+missing command fails closed with the exact attempted command/path.
+
 Run:  python ai_relay/autonomous_runner.py                       (DRY-RUN, 1 iter)
       python ai_relay/autonomous_runner.py --max-iterations 3    (DRY-RUN, up to 3)
       python ai_relay/autonomous_runner.py --real-review         (billed relay review)
+      python ai_relay/autonomous_runner.py --claude-cmd claude.cmd   (explicit CLI)
 """
 
 from __future__ import annotations
@@ -46,10 +53,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, NoReturn, Optional
+from typing import Any, Callable, NoReturn, Optional
 
 
 BASE = Path(__file__).resolve().parent          # .../ai_relay
@@ -62,9 +70,22 @@ PIPELINE = BASE / "relay_pipeline.py"
 OPERATOR = BASE / "relay_operator.py"
 RUN_ANALYSIS = "run_analysis.py"
 
-# The Claude Code CLI binary. Overridable for unusual installs, but never an
+# The Claude Code CLI command. Overridable for unusual installs, but never an
 # arbitrary command: only its --help and non-interactive modes are allowlisted.
-CLAUDE_BIN = os.environ.get("AI_RELAY_CLAUDE_BIN", "claude")
+# The active command is resolved in main() (see resolve_claude_command) following
+# the precedence  --claude-cmd > AI_RELAY_CLAUDE_CMD > Windows auto-detect >
+# DEFAULT_CLAUDE_CMD.  CLAUDE_BIN holds the *currently selected* command and the
+# allowlist keys off it, so it must be set before any subprocess is launched.
+DEFAULT_CLAUDE_CMD = "claude"
+CLAUDE_CMD_ENV = "AI_RELAY_CLAUDE_CMD"
+CLAUDE_BIN = DEFAULT_CLAUDE_CMD
+
+# On Windows a bare `claude` is not directly executable by CreateProcess (it is a
+# shell shim) and `claude.ps1` needs PowerShell, so subprocess.run (shell=False)
+# cannot launch either.  Prefer the real executable launchers, in this order; a
+# `.ps1` shim is never auto-selected (it may only be chosen if explicitly given).
+WINDOWS_CLAUDE_CANDIDATES = ("claude.cmd", "claude.exe", "claude.bat", "claude")
+
 NONINTERACTIVE_FLAGS = ("--print", "--prompt", "-p")
 
 MAX_ITER_CAP = 3
@@ -79,6 +100,72 @@ ALLOWED_OPERATOR_ARGS = ["show-next"]
 def fail_closed(reason: str) -> NoReturn:
     print(f"AUTONOMOUS-RUNNER FAIL-CLOSED: {reason}")
     raise SystemExit(2)
+
+
+# --------------------------------------------------------------------------- #
+# Windows-safe Claude CLI resolution (no shell, never a .ps1 auto-pick)
+# --------------------------------------------------------------------------- #
+def _command_exists(cmd: str, *, which: Callable[[str], Optional[str]] = shutil.which) -> bool:
+    """True if `cmd` is a runnable command/path, checked without any shell.
+
+    A value containing a path separator (or an absolute path) is treated as an
+    explicit filesystem path and must point at an existing file; a bare name is
+    looked up on PATH via ``which``.
+    """
+    if not cmd:
+        return False
+    has_sep = (os.sep in cmd) or (bool(os.altsep) and os.altsep in cmd)
+    if has_sep or os.path.isabs(cmd):
+        return Path(cmd).is_file()
+    return which(cmd) is not None
+
+
+def resolve_claude_command(
+    configured: Optional[str] = None,
+    *,
+    is_windows: Optional[bool] = None,
+    which: Callable[[str], Optional[str]] = shutil.which,
+) -> str:
+    """Resolve the Claude CLI command to launch (shell=False everywhere).
+
+    Precedence (the caller folds --claude-cmd / AI_RELAY_CLAUDE_CMD into
+    ``configured``):
+
+      1/2. an explicitly configured command/path  — used verbatim, but it must
+           actually exist, else we fail closed with the exact attempted value;
+      3.   on Windows, the first existing Windows-safe candidate
+           (``claude.cmd`` > ``claude.exe`` > ``claude.bat`` > ``claude``); a
+           ``.ps1`` shim is never auto-selected;
+      4.   otherwise the plain default command (``claude``).
+    """
+    if is_windows is None:
+        is_windows = os.name == "nt"
+
+    if configured:
+        if not _command_exists(configured, which=which):
+            fail_closed(f"configured Claude command not found: {configured}")
+        return configured
+
+    if is_windows:
+        for cand in WINDOWS_CLAUDE_CANDIDATES:
+            found = which(cand)
+            if found and not found.lower().endswith(".ps1"):
+                return found
+
+    return DEFAULT_CLAUDE_CMD
+
+
+def select_claude_command(
+    cli_value: Optional[str],
+    *,
+    env: Optional[dict] = None,
+    is_windows: Optional[bool] = None,
+    which: Callable[[str], Optional[str]] = shutil.which,
+) -> str:
+    """Fold the CLI flag and env var into ``resolve_claude_command``'s precedence."""
+    environ = os.environ if env is None else env
+    configured = cli_value or environ.get(CLAUDE_CMD_ENV) or None
+    return resolve_claude_command(configured, is_windows=is_windows, which=which)
 
 
 # --------------------------------------------------------------------------- #
@@ -349,7 +436,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--max-iterations", type=int, default=DEFAULT_ITERATIONS,
         help=f"iterations to run (default {DEFAULT_ITERATIONS}, hard cap {MAX_ITER_CAP})",
     )
+    parser.add_argument(
+        "--claude-cmd", default=None, metavar="PATH-OR-COMMAND",
+        help="Claude Code CLI command or path to launch (no shell). Overrides the "
+        f"{CLAUDE_CMD_ENV} env var. If omitted, on Windows the first existing of "
+        "claude.cmd/claude.exe/claude.bat/claude is used (never a .ps1 shim); "
+        f"otherwise '{DEFAULT_CLAUDE_CMD}'. A configured-but-missing command fails closed.",
+    )
     args = parser.parse_args(argv)
+
+    global CLAUDE_BIN
+    CLAUDE_BIN = select_claude_command(args.claude_cmd)
+    print(f"Claude Code command: {CLAUDE_BIN}")
 
     return run_autonomous(real_review=args.real_review, max_iterations=args.max_iterations)
 

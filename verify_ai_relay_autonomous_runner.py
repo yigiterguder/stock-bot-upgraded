@@ -14,9 +14,16 @@ that the bounded autonomous runner is safe and fail-closed:
   8. a RED/ESCALATE verdict and a present STOP.lock both hard-stop
   9. a failed verifier stops the run
  10. an unexpected dirty git status stops the run before Claude is fed
- 11. no Anthropic / API-key handling exists; no OpenAI/Anthropic import
+ 11. no Anthropic / API-key handling exists; no OpenAI/Anthropic import; no shell=True
  12. the runner can never push (allowlist rejects git push/commit/add)
  13. running the verifier modifies no production source file
+ 14. Claude CLI resolution is Windows-safe:
+       * default resolves claude.cmd on simulated Windows when available
+       * a .ps1 shim is never selected before claude.cmd (nor auto-selected at all)
+       * --claude-cmd overrides the env var and the default
+       * AI_RELAY_CLAUDE_CMD overrides the default
+       * a missing configured command fails closed with the exact attempted path
+       * an unsupported configured command (no non-interactive mode) fails closed
 
 The Claude command and every other subprocess are mocked through
 autonomous_runner._raw_run, so nothing here spawns Claude, calls OpenAI, or hits
@@ -321,7 +328,8 @@ def test_no_anthropic_or_keys_and_no_push() -> None:
     for mod in ("openai", "anthropic", "requests"):
         assert_true(mod not in sys.modules, f"{mod} must not be imported by the runner")
     src = (AI_RELAY / "autonomous_runner.py").read_text(encoding="utf-8")
-    for banned in ("import openai", "import anthropic", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    for banned in ("import openai", "import anthropic", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                   "shell=True"):
         assert_true(banned not in src, f"runner must not reference {banned!r}")
     # the runner can never push or otherwise mutate git
     for bad in (["git", "push"], ["git", "commit", "-m", "x"], ["git", "add", "."],
@@ -368,6 +376,112 @@ def test_no_production_source_modified() -> None:
     reset()
 
 
+# --------------------------------------------------------------------------- #
+# Windows-safe Claude CLI resolution
+# --------------------------------------------------------------------------- #
+def _which_from(mapping):
+    """Build a shutil.which replacement backed by a {name: resolved-path} dict."""
+    return lambda name: mapping.get(name)
+
+
+def test_default_resolves_claude_cmd_on_windows() -> None:
+    which = _which_from({
+        "claude.cmd": r"C:\Users\x\AppData\Roaming\npm\claude.cmd",
+        "claude.exe": r"C:\Users\x\AppData\Roaming\npm\claude.exe",
+        "claude": r"C:\Users\x\AppData\Roaming\npm\claude",
+    })
+    resolved = ar.resolve_claude_command(None, is_windows=True, which=which)
+    assert_true(resolved == r"C:\Users\x\AppData\Roaming\npm\claude.cmd",
+                f"Windows default must resolve claude.cmd first, got {resolved!r}")
+
+    # non-Windows keeps the plain default (no PATH probing surprises)
+    resolved_nix = ar.resolve_claude_command(None, is_windows=False, which=which)
+    assert_true(resolved_nix == ar.DEFAULT_CLAUDE_CMD,
+                f"non-Windows must use the default command, got {resolved_nix!r}")
+
+
+def test_ps1_not_selected_before_cmd() -> None:
+    # claude.cmd present and the bare `claude` lookup yields a .ps1 -> pick .cmd
+    which_both = _which_from({
+        "claude.cmd": r"C:\npm\claude.cmd",
+        "claude": r"C:\npm\claude.ps1",
+    })
+    resolved = ar.resolve_claude_command(None, is_windows=True, which=which_both)
+    assert_true(resolved == r"C:\npm\claude.cmd",
+                f".cmd must be preferred over a .ps1 shim, got {resolved!r}")
+
+    # only a .ps1 is discoverable -> it must NOT be auto-selected; fall to default
+    which_ps1 = _which_from({"claude": r"C:\npm\claude.ps1"})
+    resolved_ps1 = ar.resolve_claude_command(None, is_windows=True, which=which_ps1)
+    assert_true(resolved_ps1 == ar.DEFAULT_CLAUDE_CMD,
+                f"a .ps1 shim must never be auto-selected, got {resolved_ps1!r}")
+
+
+def test_claude_cmd_flag_overrides_env_and_default() -> None:
+    env = {ar.CLAUDE_CMD_ENV: "from-env-claude"}
+    which = _which_from({
+        "from-cli-claude": r"C:\bin\from-cli-claude.exe",
+        "from-env-claude": r"C:\bin\from-env-claude.exe",
+        "claude.cmd": r"C:\npm\claude.cmd",
+    })
+    resolved = ar.select_claude_command("from-cli-claude", env=env, is_windows=True, which=which)
+    assert_true(resolved == "from-cli-claude",
+                f"--claude-cmd must win over env/default, got {resolved!r}")
+
+
+def test_env_var_overrides_default() -> None:
+    env = {ar.CLAUDE_CMD_ENV: "from-env-claude"}
+    which = _which_from({
+        "from-env-claude": r"C:\bin\from-env-claude.exe",
+        "claude.cmd": r"C:\npm\claude.cmd",
+    })
+    resolved = ar.select_claude_command(None, env=env, is_windows=True, which=which)
+    assert_true(resolved == "from-env-claude",
+                f"AI_RELAY_CLAUDE_CMD must override auto-detect/default, got {resolved!r}")
+
+    # with neither flag nor env, auto-detect/default applies
+    resolved_auto = ar.select_claude_command(None, env={}, is_windows=True, which=which)
+    assert_true(resolved_auto == r"C:\npm\claude.cmd",
+                f"with no override, auto-detect must apply, got {resolved_auto!r}")
+
+
+def test_missing_configured_command_fails_closed_with_path() -> None:
+    # explicit path that does not exist on disk -> fail closed, attempted path shown
+    missing_path = str(AI_RELAY / "definitely_missing_claude.cmd")
+    code, out = run_main(["--claude-cmd", missing_path], make_raw_run())
+    assert_true(code not in (0, None), f"missing configured path must fail closed, got {code}")
+    assert_true(missing_path in out, "the exact attempted path must be reported")
+    assert_true("not found" in out.lower(), "must say the configured command was not found")
+
+    # bare command not on PATH -> fail closed, attempted command shown
+    which_none = _which_from({})
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            ar.resolve_claude_command("totally-missing-claude", is_windows=True, which=which_none)
+        raise AssertionError("a missing bare command must fail closed")
+    except SystemExit as exc:
+        assert_true(exc.code not in (0, None), "missing bare command must exit non-zero")
+    assert_true("totally-missing-claude" in buf.getvalue(),
+                "the exact attempted command must be reported")
+    reset()
+
+
+def test_unsupported_configured_command_fails_closed() -> None:
+    # an existing file used as the Claude command, but its --help exposes no
+    # non-interactive mode -> capability detection fails closed (never faked).
+    existing = str(AI_RELAY / "autonomous_runner.py")  # a real file -> passes existence
+    rec: list = []
+    code, out = run_main(["--claude-cmd", existing],
+                         make_raw_run(help_text="usage: claude [options]\n  --version",
+                                      record=rec))
+    assert_true(code not in (0, None), f"unsupported configured command must fail closed, got {code}")
+    assert_true("no supported non-interactive" in out.lower(),
+                "must report the missing non-interactive capability")
+    assert_true(_claude_cmds(rec) == [], "no Claude run without a supported mode")
+    reset()
+
+
 def main() -> None:
     tests = [
         test_missing_claude_cli_fails_closed,
@@ -385,6 +499,12 @@ def main() -> None:
         test_allowlist_rejects_arbitrary_and_unknown,
         test_missing_next_prompt_fails_closed,
         test_no_production_source_modified,
+        test_default_resolves_claude_cmd_on_windows,
+        test_ps1_not_selected_before_cmd,
+        test_claude_cmd_flag_overrides_env_and_default,
+        test_env_var_overrides_default,
+        test_missing_configured_command_fails_closed_with_path,
+        test_unsupported_configured_command_fails_closed,
     ]
 
     passed = 0
