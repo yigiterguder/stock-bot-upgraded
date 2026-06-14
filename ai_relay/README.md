@@ -282,6 +282,58 @@ Safety:
   unsupported non-interactive mode. **YELLOW** stops and asks you; **RED** or a
   `STOP.lock` is a hard stop. It never pushes and never touches trading behaviour.
 
+### Fully automatic daemon (supervises the runner, unattended)
+
+`relay_daemon.py` is the **fully automatic** front end: a thin, bounded
+supervisor that runs the **autonomous runner** (above) cycle after cycle without
+you re-launching it, sleeping a configurable interval between cycles. It adds the
+"daemon" convenience **without removing any guardrail** — each cycle is just a
+call to the unchanged `autonomous_runner`, so cost-safety, the changed-file
+policy, the no-op guard, and the fail-closed verdict handling all still apply.
+
+```
+python ai_relay/relay_daemon.py                       # DRY-RUN, default bounds
+python ai_relay/relay_daemon.py --max-cycles 10 --interval 120
+python ai_relay/relay_daemon.py --max-runtime 1800    # stop after 30 minutes
+python ai_relay/relay_daemon.py --real-review         # billed; per-cycle OpenAI review
+python ai_relay/relay_daemon.py --claude-cmd claude.cmd
+```
+
+What the daemon layer adds, and the bounds that keep it supervised (never a
+runaway):
+
+- **Cross-cycle loop.** It re-runs the autonomous runner up to `--max-cycles`
+  times (default **5**, hard cap **50**; `< 1` fails closed, above the cap is
+  clamped). Each cycle's *inner* loop is still the runner's own hard cap of 3
+  iterations.
+- **Interval.** `--interval` seconds between cycles (default **60**; `< 0` fails
+  closed). It sleeps only *between* cycles, never after the last.
+- **Wall-clock budget.** `--max-runtime` seconds (default **3600**); a new cycle
+  is not started — and an interval is not slept — once the budget is reached.
+  `0` disables the budget (the `--max-cycles` cap still bounds the run); `< 0`
+  fails closed.
+- **Cost-safe.** The review is **DRY-RUN by default**. `--real-review` is the
+  only billed path and is passed straight through to the runner (and thence to
+  the pipeline's explicit `--yes-real` confirmation). The daemon adds no new
+  billed path. `--iterations-per-cycle`, `--claude-cmd`,
+  `--claude-permission-mode`, and `--allow-claude-api-env` are likewise passed
+  through unchanged.
+- **Fail-closed everywhere.** The runner returns `0` only on a GREEN/PROCEED
+  cycle; YELLOW/HOLD, RED/ESCALATE, a tripped `STOP.lock`, a failed
+  verifier/analysis, a no-op Claude run, or a changed-file-policy violation all
+  return non-zero — and the daemon **stops immediately and propagates that
+  code**. It also re-checks `STOP.lock` before every cycle and refuses to start
+  one while it exists.
+- **Stops when there is nothing to do.** Because the runner's no-op guard fails
+  closed when Claude makes no change, an exhausted work queue produces a no-op
+  cycle → non-zero → the daemon stops. A "finished" daemon stops and asks for a
+  human rather than spinning.
+- **Does nothing dangerous itself.** The daemon only reads whether `STOP.lock`
+  exists and sleeps; all repo work, git, Claude, verifiers, analysis, and the
+  relay pipeline happen inside the unchanged runner. It uses no network, reads no
+  API keys, **never pushes**, and changes no trading / config / risk / order /
+  broker / live / account / readiness behaviour.
+
 ---
 
 ## Escalation behaviour: GREEN / YELLOW / RED
