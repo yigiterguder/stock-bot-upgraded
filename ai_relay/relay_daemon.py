@@ -10,7 +10,8 @@ sleep between cycles, and stops the instant anything is not GREEN.
 What it adds over ``autonomous_runner`` is only the daemon layer:
   * it runs the runner repeatedly (cross-cycle), so the operator does not have to
     re-launch it by hand, and
-  * it sleeps a configurable interval between cycles.
+  * it sleeps a configurable interval between cycles, and
+  * it can optionally auto-commit GREEN changes before an opt-in push.
 
 What it deliberately does NOT change — every existing guardrail is preserved
 because each cycle is just a call to the unchanged ``autonomous_runner.main``:
@@ -28,7 +29,7 @@ because each cycle is just a call to the unchanged ``autonomous_runner.main``:
     verifier, a no-op Claude run, a changed-file-policy violation) is a non-zero
     return. The daemon stops immediately on any non-zero return and propagates it.
     It also re-checks ``STOP.lock`` before every cycle and refuses to start one.
-  * **Never edits the repo itself, never calls a model directly.** The daemon
+  * **Never edits trading runtime, never calls a model directly.** The daemon
     reads only whether ``STOP.lock`` exists and sleeps; all repo work, git, Claude,
     verifiers, analysis and the relay pipeline happen inside the unchanged runner.
     It uses no network of its own, reads no API keys, and changes no trading /
@@ -67,6 +68,7 @@ Run:  python ai_relay/relay_daemon.py                       (DRY-RUN, no push)
 from __future__ import annotations
 
 import argparse
+import subprocess
 import time
 from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
@@ -123,16 +125,19 @@ def stop_lock_present() -> bool:
     return STOP_LOCK.exists()
 
 
-def resolve_push_enabled(auto_push: bool, yes_push: bool) -> bool:
+def resolve_push_enabled(auto_commit: bool, auto_push: bool, yes_push: bool) -> bool:
     """Decide whether unattended push is enabled — fail-closed and explicit.
 
-    Push is enabled ONLY when the operator passed both ``--auto-push`` and the
-    typed ``--yes-push`` confirmation. ``--auto-push`` alone fails closed (so a
-    stray flag can never start pushing), and ``--yes-push`` without ``--auto-push``
-    is inert. The default (neither flag) leaves the daemon's never-push behaviour.
+    Push is enabled ONLY when the operator passed ``--auto-commit``, ``--auto-push``
+    and the typed ``--yes-push`` confirmation. This prevents "push with nothing
+    to push" loops: the daemon must be explicitly allowed to create the GREEN
+    commit before it is allowed to push it.
     """
     if not auto_push:
         return False
+    if not auto_commit:
+        fail_closed("--auto-push requires --auto-commit so GREEN work is committed "
+                    "before the unattended push")
     if not yes_push:
         fail_closed("--auto-push requires the explicit --yes-push confirmation "
                     "to enable unattended pushing")
@@ -153,6 +158,238 @@ def _invoke_push(pusher: Callable[..., object], **kwargs: object) -> int:
             return 0
         return code if isinstance(code, int) else 1
     return int(result) if isinstance(result, int) else (0 if result is None else 1)
+
+
+
+# --------------------------------------------------------------------------- #
+# GREEN auto-commit helpers (opt-in)
+# --------------------------------------------------------------------------- #
+AUTO_COMMIT_MESSAGE = "Auto relay GREEN task"
+
+_RUNTIME_ARTIFACT_PREFIXES = (
+    "reports/",
+    "ai_relay/tasks/",
+)
+_RUNTIME_ARTIFACT_NAMES = (
+    "execution_journal_stock_1h_v1.csv",
+    "closed_trades.csv",
+    "paper_state.json",
+    "state.json",
+)
+_EXACT_PROTECTED_FILES = (
+    "stock_bot_1h.py",
+    "strategy_config.json",
+)
+_SECRET_MARKERS = (
+    ".env",
+    "secret",
+    "secrets",
+    "credential",
+    "credentials",
+    "api_key",
+    "apikey",
+    "token",
+)
+_SENSITIVE_CODE_MARKERS = (
+    "broker",
+    "order",
+    "orders",
+    "submit",
+    "cancel",
+    "replace",
+    "risk",
+    "sizing",
+    "live",
+    "account",
+    "readiness",
+    "config",
+)
+
+
+def _repo_root() -> Path:
+    return BASE.parent
+
+
+def _norm_git_path(path: str) -> str:
+    return path.replace("\\", "/").strip()
+
+
+def _run_git(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=_repo_root(),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _run_python_script(script: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script)],
+        cwd=_repo_root(),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _changed_files() -> list[str]:
+    result = _run_git(["status", "--porcelain"])
+    if result.returncode != 0:
+        fail_closed(f"git status failed during auto-commit check:\n{result.stdout}")
+    files: list[str] = []
+    for raw in result.stdout.splitlines():
+        if not raw.strip():
+            continue
+        path = raw[3:] if len(raw) > 3 else raw
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        files.append(_norm_git_path(path))
+    return files
+
+
+def _is_protected_auto_commit_path(path: str) -> bool:
+    """Return True for paths the daemon must never commit unattended.
+
+    This is intentionally conservative for runtime/config/secrets while still
+    allowing GREEN relay/verifier/docs tasks. The autonomous runner's own
+    changed-file policy remains the primary per-task allowlist; this is the
+    daemon's extra cross-task guard.
+    """
+    p = _norm_git_path(path)
+    lower = p.lower()
+    name = Path(lower).name
+
+    if lower in _EXACT_PROTECTED_FILES or name in _EXACT_PROTECTED_FILES:
+        return True
+    if lower in _RUNTIME_ARTIFACT_NAMES or name in _RUNTIME_ARTIFACT_NAMES:
+        return True
+    if any(lower.startswith(prefix) for prefix in _RUNTIME_ARTIFACT_PREFIXES):
+        return True
+    if any(marker in lower for marker in _SECRET_MARKERS):
+        return True
+
+    # Verifiers/docs/audits are GREEN-side artifacts even when their names
+    # mention "order", "risk", etc. Production/runtime files are not.
+    if name.startswith("verify_") and lower.endswith(".py"):
+        return False
+    if lower.endswith((".md", ".txt")):
+        return False
+    if lower.startswith("ai_relay/") and lower.endswith(".py"):
+        return False
+
+    if lower.endswith((".py", ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg")):
+        return any(marker in lower for marker in _SENSITIVE_CODE_MARKERS)
+
+    return False
+
+
+def _run_all_verify_scripts() -> int:
+    scripts = sorted(_repo_root().glob("verify_*.py"))
+    for script in scripts:
+        print(f"[daemon auto-commit] RUN {script.name}")
+        result = _run_python_script(script)
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        if result.returncode != 0:
+            print(f"[daemon auto-commit] verifier failed: {script.name}")
+            return result.returncode
+    return 0
+
+
+def commit_green_changes(message: str = AUTO_COMMIT_MESSAGE) -> int:
+    """Commit the current GREEN working-tree changes, fail-closed.
+
+    This is only called when the operator explicitly passes ``--auto-commit`` and
+    only after the autonomous runner has returned GREEN/PROCEED. It re-runs local
+    checks before staging anything and refuses runtime/config/risk/live/order/
+    broker/readiness/secret paths.
+    """
+    changed = _changed_files()
+    if not changed:
+        print("[daemon auto-commit] no working-tree changes to commit.")
+        return 0
+
+    protected = [p for p in changed if _is_protected_auto_commit_path(p)]
+    if protected:
+        print("[daemon auto-commit] protected paths changed; refusing unattended commit:")
+        for p in protected:
+            print(f"  - {p}")
+        return 2
+
+    code = _run_all_verify_scripts()
+    if code != 0:
+        return code
+
+    analysis = _run_python_script(_repo_root() / "run_analysis.py")
+    if analysis.stdout:
+        print(analysis.stdout, end="" if analysis.stdout.endswith("\n") else "\n")
+    if analysis.returncode != 0:
+        print("[daemon auto-commit] run_analysis.py failed; refusing commit.")
+        return analysis.returncode
+
+    diff_check = _run_git(["diff", "--check"])
+    if diff_check.stdout:
+        print(diff_check.stdout, end="" if diff_check.stdout.endswith("\n") else "\n")
+    if diff_check.returncode != 0:
+        print("[daemon auto-commit] git diff --check failed; refusing commit.")
+        return diff_check.returncode
+
+    changed = _changed_files()
+    protected = [p for p in changed if _is_protected_auto_commit_path(p)]
+    if protected:
+        print("[daemon auto-commit] protected paths changed after checks; refusing commit:")
+        for p in protected:
+            print(f"  - {p}")
+        return 2
+    if not changed:
+        print("[daemon auto-commit] checks left no changes to commit.")
+        return 0
+
+    add = _run_git(["add", "--", *changed])
+    if add.stdout:
+        print(add.stdout, end="" if add.stdout.endswith("\n") else "\n")
+    if add.returncode != 0:
+        print("[daemon auto-commit] git add failed; refusing commit.")
+        return add.returncode
+
+    staged_check = _run_git(["diff", "--cached", "--check"])
+    if staged_check.stdout:
+        print(staged_check.stdout, end="" if staged_check.stdout.endswith("\n") else "\n")
+    if staged_check.returncode != 0:
+        print("[daemon auto-commit] staged diff check failed; refusing commit.")
+        return staged_check.returncode
+
+    staged = _run_git(["diff", "--cached", "--quiet"])
+    if staged.returncode == 0:
+        print("[daemon auto-commit] nothing staged; no commit created.")
+        return 0
+    if staged.returncode not in (0, 1):
+        print("[daemon auto-commit] staged diff inspection failed; refusing commit.")
+        return staged.returncode
+
+    commit = _run_git(["commit", "-m", message])
+    if commit.stdout:
+        print(commit.stdout, end="" if commit.stdout.endswith("\n") else "\n")
+    if commit.returncode != 0:
+        print("[daemon auto-commit] git commit failed.")
+        return commit.returncode
+
+    print("[daemon auto-commit] committed GREEN changes.")
+    return 0
+
+
+def _invoke_committer(committer: Callable[..., object], **kwargs: object) -> int:
+    try:
+        result = committer(**kwargs)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return code if isinstance(code, int) else 1
+    return int(result) if isinstance(result, int) else (0 if result is None else 1)
+
 
 
 # --------------------------------------------------------------------------- #
@@ -214,12 +451,14 @@ def run_daemon(
     permission_mode: str = ar.DEFAULT_PERMISSION_MODE,
     claude_cmd: Optional[str] = None,
     allow_api_env: bool = False,
+    auto_commit: bool = False,
     auto_push: bool = False,
     yes_push: bool = False,
     push_remote: str = ap.DEFAULT_REMOTE,
     push_branch: Optional[str] = None,
     allow_sensitive_push: bool = False,
     runner: Callable[[list[str]], object] = ar.main,
+    committer: Callable[..., object] = commit_green_changes,
     pusher: Callable[..., object] = ap.push_green,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -235,7 +474,7 @@ def run_daemon(
     total_cycles = effective_cycles(max_cycles)
     interval = validate_interval(interval)
     max_runtime = validate_max_runtime(max_runtime)
-    push_enabled = resolve_push_enabled(auto_push, yes_push)
+    push_enabled = resolve_push_enabled(auto_commit, auto_push, yes_push)
 
     argv = build_runner_argv(
         real_review=real_review,
@@ -257,6 +496,7 @@ def run_daemon(
           f"{'REAL (billed)' if real_review else 'DRY-RUN'}")
     print(f" cycles: up to {total_cycles} | interval: {interval}s | "
           f"runtime budget: {('%ds' % max_runtime) if max_runtime else 'disabled'}")
+    print(f" auto-commit: {'ENABLED' if auto_commit else 'DISABLED'}")
     print(f" unattended push: {push_desc}")
     print(f" runner argv per cycle: autonomous_runner {' '.join(argv)}")
     print("=" * 72)
@@ -284,6 +524,24 @@ def run_daemon(
             return code
 
         print(f"[daemon] cycle {cycle}/{total_cycles} GREEN/PROCEED.")
+
+        # Unattended GREEN commit (opt-in). Only after a GREEN cycle. It re-runs
+        # local verifiers/analysis and refuses protected paths before staging.
+        if auto_commit:
+            if is_stopped():
+                fail_closed("STOP.lock present before auto-commit — hard stop; "
+                            "human approval required")
+            print(f"[daemon] cycle {cycle}: attempting unattended GREEN commit...")
+            commit_code = _invoke_committer(
+                committer,
+                message=AUTO_COMMIT_MESSAGE,
+            )
+            if commit_code != 0:
+                print(f"\nCycle {cycle} auto-commit returned {commit_code} "
+                      "(refused/failed) — daemon STOPS fail-closed. Inspect git "
+                      "state and the auto-commit reason above. No push performed.")
+                return commit_code
+            print(f"[daemon] cycle {cycle}/{total_cycles} auto-commit complete.")
 
         # Unattended GREEN push (opt-in). Only after a GREEN cycle, and only when
         # explicitly enabled. STOP.lock is re-checked immediately before the push;
@@ -326,7 +584,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Bounded daemon supervisor that runs the AI relay autonomous "
         "runner cycle-after-cycle, unattended, fail-closed. DRY-RUN review by "
         "default; --real-review is the only billed path (passed through to the "
-        "runner). It never pushes unless you opt in with --auto-push --yes-push "
+        "runner). It never commits unless you opt in with --auto-commit and never pushes unless you opt in with --auto-push --yes-push "
         "(fast-forward-only, GREEN-only, committed-work-only), and changes no "
         "trading behaviour."
     )
@@ -371,15 +629,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "in the Claude subprocess (default strips them for subscription auth).",
     )
     parser.add_argument(
+        "--auto-commit", action="store_true",
+        help="enable unattended local commits after a GREEN/PROCEED cycle. OFF by "
+        "default. Re-runs verifiers, run_analysis.py, and git diff checks; refuses "
+        "protected runtime/config/risk/live/order/broker/readiness/secret paths.",
+    )
+    parser.add_argument(
         "--auto-push", action="store_true",
         help="enable unattended pushing of a GREEN cycle's local commit. OFF by "
-        "default (the daemon never pushes). Requires --yes-push as confirmation; "
+        "default (the daemon never pushes). Requires --auto-commit and --yes-push; "
         "the push is fast-forward-only, GREEN-only, committed-work-only, never force.",
     )
     parser.add_argument(
         "--yes-push", action="store_true",
         help="explicit confirmation required to actually enable --auto-push. "
-        "--auto-push without --yes-push fails closed.",
+        "--auto-push without --auto-commit and --yes-push fails closed.",
     )
     parser.add_argument(
         "--push-remote", default=ap.DEFAULT_REMOTE, metavar="REMOTE",
@@ -407,6 +671,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         permission_mode=args.claude_permission_mode,
         claude_cmd=args.claude_cmd,
         allow_api_env=args.allow_claude_api_env,
+        auto_commit=args.auto_commit,
         auto_push=args.auto_push,
         yes_push=args.yes_push,
         push_remote=args.push_remote,

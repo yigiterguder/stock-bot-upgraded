@@ -296,7 +296,8 @@ python ai_relay/relay_daemon.py                       # DRY-RUN, default bounds,
 python ai_relay/relay_daemon.py --max-cycles 10 --interval 120
 python ai_relay/relay_daemon.py --max-runtime 1800    # stop after 30 minutes
 python ai_relay/relay_daemon.py --real-review         # billed; per-cycle OpenAI review
-python ai_relay/relay_daemon.py --auto-push --yes-push  # unattended GREEN push (opt-in)
+python ai_relay/relay_daemon.py --auto-commit             # unattended GREEN local commit (opt-in)
+python ai_relay/relay_daemon.py --auto-commit --auto-push --yes-push  # commit + unattended GREEN push
 python ai_relay/relay_daemon.py --claude-cmd claude.cmd
 ```
 
@@ -329,32 +330,40 @@ runaway):
   closed when Claude makes no change, an exhausted work queue produces a no-op
   cycle → non-zero → the daemon stops. A "finished" daemon stops and asks for a
   human rather than spinning.
-- **Does nothing dangerous itself.** Apart from the opt-in push below, the daemon
-  only reads whether `STOP.lock` exists and sleeps; all repo work, git, Claude,
-  verifiers, analysis, and the relay pipeline happen inside the unchanged runner.
-  It uses no network of its own, reads no API keys, and changes no trading /
-  config / risk / order / broker / live / account / readiness behaviour.
+- **Opt-in auto-commit.** With `--auto-commit`, after a GREEN/PROCEED cycle the
+  daemon re-runs all `verify_*.py`, runs `python run_analysis.py`, runs
+  `git diff --check`, refuses protected runtime/config/risk/live/order/broker/
+  readiness/secret paths, then creates a local commit with the safe GREEN
+  changes. Without `--auto-commit`, it still never commits.
+- **Does nothing dangerous itself.** Apart from the opt-in auto-commit and
+  opt-in push below, the daemon only reads whether `STOP.lock` exists and sleeps;
+  Claude/model work still happens only inside the unchanged runner. It uses no
+  model/network/API keys of its own and changes no trading / config / risk /
+  order / broker / live / account / readiness behaviour.
 
-#### Unattended GREEN push (opt-in, OFF by default)
+#### Unattended GREEN commit/push (opt-in, OFF by default)
 
-By default the daemon **still never pushes** — a GREEN cycle leaves Claude's local
-commit on your machine for you to push by hand. For a *fully* unattended loop you
-can opt into pushing that commit after each GREEN cycle:
+By default the daemon **still never commits or pushes**. For a fully unattended
+GREEN loop, opt into local commit first, then opt into push:
 
 ```
-python ai_relay/relay_daemon.py --auto-push --yes-push
-python ai_relay/relay_daemon.py --auto-push --yes-push --push-remote origin --push-branch main
-python ai_relay/relay_daemon.py --auto-push --yes-push --allow-sensitive-push   # bypass the GREEN gate
+python ai_relay/relay_daemon.py --auto-commit
+python ai_relay/relay_daemon.py --auto-commit --auto-push --yes-push
+python ai_relay/relay_daemon.py --auto-commit --auto-push --yes-push --push-remote origin --push-branch main
+python ai_relay/relay_daemon.py --auto-commit --auto-push --yes-push --allow-sensitive-push   # bypass the GREEN push gate
 ```
 
-The push is gated hard and is delegated to `auto_push.py` — the **one** relay
-component allowed to run `git push`:
+The commit/push path is gated hard:
 
-- **Two-token opt-in.** It runs only with **both** `--auto-push` and the typed
-  `--yes-push`. `--auto-push` alone **fails closed**, so a stray flag can never
-  start pushing.
-- **Committed work only.** It pushes only commits Claude already made; a **dirty
-  working tree fails closed**. The daemon never runs `git add`/`commit` itself.
+- **Auto-commit is explicit.** `--auto-commit` is OFF by default. When enabled,
+  it runs only after a GREEN/PROCEED cycle, re-runs all verifiers and analysis,
+  refuses protected paths, stages only current safe changed files, and creates a
+  local commit.
+- **Push requires commit + confirmation.** `--auto-push` runs only with both
+  `--auto-commit` and the typed `--yes-push`. `--auto-push` without either flag
+  **fails closed**, so a stray flag can never start pushing.
+- **Committed work only.** The push module pushes only committed work; a dirty
+  working tree still fails closed after the daemon's commit gate.
 - **GREEN paths only.** Every file in the unpushed commits is re-classified by the
   deterministic `escalation_policy`. If the set is anything worse than **GREEN**
   (production / config / risk / live / order / broker / readiness / secret /
@@ -373,6 +382,12 @@ component allowed to run `git push`:
 You can also run the pusher standalone for a one-shot manual push of the current
 GREEN state (`python ai_relay/auto_push.py --yes-push`); it applies exactly the
 same gates.
+
+Typical unattended operator command:
+
+```
+python ai_relay/relay_daemon.py --real-review --auto-commit --auto-push --yes-push --max-cycles 3 --interval 30
+```
 
 ---
 
