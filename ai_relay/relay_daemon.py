@@ -28,22 +28,39 @@ because each cycle is just a call to the unchanged ``autonomous_runner.main``:
     verifier, a no-op Claude run, a changed-file-policy violation) is a non-zero
     return. The daemon stops immediately on any non-zero return and propagates it.
     It also re-checks ``STOP.lock`` before every cycle and refuses to start one.
-  * **Never pushes, never edits the repo itself, never calls a model directly.**
-    The daemon reads only whether ``STOP.lock`` exists and sleeps; all repo work,
-    git, Claude, verifiers, analysis and the relay pipeline happen inside the
-    unchanged runner. It uses no network, reads no API keys, and changes no
-    trading / config / risk / order / broker / live / account / readiness
-    behaviour.
+  * **Never edits the repo itself, never calls a model directly.** The daemon
+    reads only whether ``STOP.lock`` exists and sleeps; all repo work, git, Claude,
+    verifiers, analysis and the relay pipeline happen inside the unchanged runner.
+    It uses no network of its own, reads no API keys, and changes no trading /
+    config / risk / order / broker / live / account / readiness behaviour.
+
+Unattended GREEN push (opt-in, off by default)
+----------------------------------------------
+The daemon can also **push** a GREEN cycle's local commit, so the operator can run
+it fully unattended end-to-end. This is **off by default** (the bare daemon still
+never pushes) and is gated hard:
+  * It requires **both** ``--auto-push`` and the typed ``--yes-push`` confirmation;
+    ``--auto-push`` without ``--yes-push`` fails closed.
+  * The push itself is delegated to ``auto_push.push_green`` — the one relay
+    component allowed to run ``git push`` — which is **fast-forward only, never
+    force**, pushes **only committed work** (a dirty tree fails closed), only when
+    every file in the unpushed commits is classified **GREEN** by the existing
+    ``escalation_policy`` (``--allow-sensitive-push`` is the only override), and
+    only to an **existing** remote branch. A failed/refused push stops the daemon
+    fail-closed. The daemon re-checks ``STOP.lock`` immediately before each push.
+The daemon never stages or commits anything itself; it only pushes a commit Claude
+already made during the (unchanged) runner cycle.
 
 Because the runner's no-op guard fails closed when Claude makes no change, the
 daemon naturally **stops when there is nothing left to do** (an exhausted work
 queue produces a no-op cycle -> non-zero -> stop). That is intentional: a
 "finished" daemon stops and asks for a human rather than spinning.
 
-Run:  python ai_relay/relay_daemon.py                       (DRY-RUN, default bounds)
+Run:  python ai_relay/relay_daemon.py                       (DRY-RUN, no push)
       python ai_relay/relay_daemon.py --max-cycles 10 --interval 120
       python ai_relay/relay_daemon.py --max-runtime 1800     (stop after 30 min)
       python ai_relay/relay_daemon.py --real-review          (billed; per-cycle review)
+      python ai_relay/relay_daemon.py --auto-push --yes-push (unattended GREEN push)
       python ai_relay/relay_daemon.py --claude-cmd claude.cmd
 """
 
@@ -58,6 +75,7 @@ BASE = Path(__file__).resolve().parent          # .../ai_relay
 import sys
 sys.path.insert(0, str(BASE))
 import autonomous_runner as ar  # noqa: E402  (delegate target; do not duplicate it)
+import auto_push as ap          # noqa: E402  (the ONLY component allowed to git push)
 
 
 STOP_LOCK = ar.STOP_LOCK                         # the single safety sentinel
@@ -103,6 +121,38 @@ def validate_max_runtime(max_runtime: float) -> float:
 
 def stop_lock_present() -> bool:
     return STOP_LOCK.exists()
+
+
+def resolve_push_enabled(auto_push: bool, yes_push: bool) -> bool:
+    """Decide whether unattended push is enabled — fail-closed and explicit.
+
+    Push is enabled ONLY when the operator passed both ``--auto-push`` and the
+    typed ``--yes-push`` confirmation. ``--auto-push`` alone fails closed (so a
+    stray flag can never start pushing), and ``--yes-push`` without ``--auto-push``
+    is inert. The default (neither flag) leaves the daemon's never-push behaviour.
+    """
+    if not auto_push:
+        return False
+    if not yes_push:
+        fail_closed("--auto-push requires the explicit --yes-push confirmation "
+                    "to enable unattended pushing")
+    return True
+
+
+def _invoke_push(pusher: Callable[..., object], **kwargs: object) -> int:
+    """Call the GREEN auto-pusher, normalising its result/SystemExit to an int.
+
+    Mirrors ``_invoke_runner``: a non-zero return or a fail-closed ``SystemExit``
+    is a stop signal the daemon propagates.
+    """
+    try:
+        result = pusher(**kwargs)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return code if isinstance(code, int) else 1
+    return int(result) if isinstance(result, int) else (0 if result is None else 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -164,7 +214,13 @@ def run_daemon(
     permission_mode: str = ar.DEFAULT_PERMISSION_MODE,
     claude_cmd: Optional[str] = None,
     allow_api_env: bool = False,
+    auto_push: bool = False,
+    yes_push: bool = False,
+    push_remote: str = ap.DEFAULT_REMOTE,
+    push_branch: Optional[str] = None,
+    allow_sensitive_push: bool = False,
     runner: Callable[[list[str]], object] = ar.main,
+    pusher: Callable[..., object] = ap.push_green,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     is_stopped: Callable[[], bool] = stop_lock_present,
@@ -172,12 +228,14 @@ def run_daemon(
     """Run the autonomous runner cycle-after-cycle, fail-closed, bounded.
 
     Returns 0 only when the daemon stops cleanly (the cycle or runtime budget was
-    reached and every cycle ran GREEN). Any non-zero runner result, or a STOP.lock
-    seen before a cycle, stops the daemon with a non-zero return.
+    reached and every cycle ran GREEN). Any non-zero runner result, a failed
+    opt-in push, or a STOP.lock seen before a cycle, stops the daemon with a
+    non-zero return.
     """
     total_cycles = effective_cycles(max_cycles)
     interval = validate_interval(interval)
     max_runtime = validate_max_runtime(max_runtime)
+    push_enabled = resolve_push_enabled(auto_push, yes_push)
 
     argv = build_runner_argv(
         real_review=real_review,
@@ -187,11 +245,19 @@ def run_daemon(
         allow_api_env=allow_api_env,
     )
 
+    if push_enabled:
+        push_desc = (f"ENABLED -> {push_remote}/{push_branch or '<current branch>'} "
+                     f"(GREEN-only{', sensitive override' if allow_sensitive_push else ''}, "
+                     "fast-forward, no force)")
+    else:
+        push_desc = "DISABLED (never pushes)"
+
     print("=" * 72)
     print(f" AI RELAY DAEMON — review mode: "
           f"{'REAL (billed)' if real_review else 'DRY-RUN'}")
     print(f" cycles: up to {total_cycles} | interval: {interval}s | "
           f"runtime budget: {('%ds' % max_runtime) if max_runtime else 'disabled'}")
+    print(f" unattended push: {push_desc}")
     print(f" runner argv per cycle: autonomous_runner {' '.join(argv)}")
     print("=" * 72)
 
@@ -201,7 +267,7 @@ def run_daemon(
         # a (possibly billed) cycle once the budget is spent.
         if max_runtime and (clock() - start) >= max_runtime:
             print(f"\nRuntime budget of {max_runtime:.0f}s reached before cycle "
-                  f"{cycle}; stopping cleanly. No push performed.")
+                  f"{cycle}; stopping cleanly. No new cycle started.")
             return 0
 
         # STOP.lock is re-checked before every cycle — the runner checks it too,
@@ -219,17 +285,39 @@ def run_daemon(
 
         print(f"[daemon] cycle {cycle}/{total_cycles} GREEN/PROCEED.")
 
+        # Unattended GREEN push (opt-in). Only after a GREEN cycle, and only when
+        # explicitly enabled. STOP.lock is re-checked immediately before the push;
+        # the push itself (auto_push.push_green) is fast-forward-only, GREEN-only,
+        # committed-work-only, and fails closed on anything unsafe.
+        if push_enabled:
+            if is_stopped():
+                fail_closed("STOP.lock present before push — hard stop; "
+                            "human approval required")
+            print(f"[daemon] cycle {cycle}: attempting unattended GREEN push...")
+            push_code = _invoke_push(
+                pusher,
+                remote=push_remote,
+                branch=push_branch,
+                allow_sensitive=allow_sensitive_push,
+            )
+            if push_code != 0:
+                print(f"\nCycle {cycle} push returned {push_code} (refused/failed) — "
+                      "daemon STOPS fail-closed. Inspect git state and the auto-push "
+                      "reason above. No further cycles run.")
+                return push_code
+            print(f"[daemon] cycle {cycle}/{total_cycles} pushed.")
+
         if cycle < total_cycles and interval:
             # Don't sleep past the runtime budget.
             if max_runtime and (clock() - start) + interval >= max_runtime:
                 print(f"[daemon] next interval would exceed the runtime budget; "
-                      "stopping cleanly. No push performed.")
+                      "stopping cleanly. No new cycle started.")
                 return 0
             print(f"[daemon] sleeping {interval}s before the next cycle...")
             sleep(interval)
 
     print(f"\nDaemon finished: {total_cycles} cycle(s), all GREEN/PROCEED. "
-          "No push performed.")
+          f"{'GREEN commits pushed per cycle.' if push_enabled else 'No push performed.'}")
     return 0
 
 
@@ -238,7 +326,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Bounded daemon supervisor that runs the AI relay autonomous "
         "runner cycle-after-cycle, unattended, fail-closed. DRY-RUN review by "
         "default; --real-review is the only billed path (passed through to the "
-        "runner). It never pushes and changes no trading behaviour."
+        "runner). It never pushes unless you opt in with --auto-push --yes-push "
+        "(fast-forward-only, GREEN-only, committed-work-only), and changes no "
+        "trading behaviour."
     )
     parser.add_argument(
         "--real-review", action="store_true",
@@ -280,6 +370,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="passed through to the runner: keep the Anthropic API-auth env vars "
         "in the Claude subprocess (default strips them for subscription auth).",
     )
+    parser.add_argument(
+        "--auto-push", action="store_true",
+        help="enable unattended pushing of a GREEN cycle's local commit. OFF by "
+        "default (the daemon never pushes). Requires --yes-push as confirmation; "
+        "the push is fast-forward-only, GREEN-only, committed-work-only, never force.",
+    )
+    parser.add_argument(
+        "--yes-push", action="store_true",
+        help="explicit confirmation required to actually enable --auto-push. "
+        "--auto-push without --yes-push fails closed.",
+    )
+    parser.add_argument(
+        "--push-remote", default=ap.DEFAULT_REMOTE, metavar="REMOTE",
+        help=f"git remote to push to when --auto-push is enabled (default "
+        f"{ap.DEFAULT_REMOTE}).",
+    )
+    parser.add_argument(
+        "--push-branch", default=None, metavar="BRANCH",
+        help="branch to push when --auto-push is enabled (default: the current branch).",
+    )
+    parser.add_argument(
+        "--allow-sensitive-push", action="store_true",
+        help="override the GREEN-only push gate so commits touching non-GREEN paths "
+        "(production/config/risk/live/order/broker/readiness/secret) are still "
+        "pushed. Use deliberately; it bypasses a safety check.",
+    )
     args = parser.parse_args(argv)
 
     return run_daemon(
@@ -291,6 +407,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         permission_mode=args.claude_permission_mode,
         claude_cmd=args.claude_cmd,
         allow_api_env=args.allow_claude_api_env,
+        auto_push=args.auto_push,
+        yes_push=args.yes_push,
+        push_remote=args.push_remote,
+        push_branch=args.push_branch,
+        allow_sensitive_push=args.allow_sensitive_push,
     )
 
 

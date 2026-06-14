@@ -16,12 +16,17 @@ supervisor is safe and fail-closed:
      cycle; --max-runtime < 0 fails closed
   8. the per-cycle argv carries iterations/permission-mode/claude-cmd through to
      the runner unchanged
-  9. relay_daemon.py imports no OpenAI/Anthropic SDK, reads no API keys, runs no
-     subprocess/socket/network of its own, and never pushes
- 10. running the verifier modifies no production source file
+  9. relay_daemon.py imports no OpenAI/Anthropic SDK, reads no API keys, and runs
+     no subprocess/socket/network of its own (any git push is delegated to the
+     allowlisted auto_push module, never performed in the daemon's own source)
+ 10. unattended push is OFF by default; --auto-push requires the explicit
+     --yes-push confirmation (else fail-closed); when enabled it invokes the
+     auto-pusher after each GREEN cycle, re-checks STOP.lock before the push, and
+     stops fail-closed (propagating the code) if a push is refused/fails
+ 11. running the verifier modifies no production source file
 
-The runner is always mocked, so nothing here touches the network, runs Claude, or
-spends OpenAI credit.
+The runner AND the pusher are always mocked, so nothing here touches the network,
+runs Claude, runs git, or spends OpenAI credit.
 """
 
 from __future__ import annotations
@@ -69,6 +74,26 @@ class FakeRunner:
         return code
 
 
+class FakePusher:
+    """A stand-in for auto_push.push_green.
+
+    Records each push call's kwargs and returns codes from a supplied sequence
+    (the last repeats). A code may be an int or an Exception to raise.
+    """
+
+    def __init__(self, codes=(0,)):
+        self.codes = list(codes)
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        idx = min(len(self.calls) - 1, len(self.codes) - 1)
+        code = self.codes[idx]
+        if isinstance(code, BaseException):
+            raise code
+        return code
+
+
 class FakeClock:
     """Monotonic clock that advances a fixed step on every read."""
 
@@ -99,6 +124,7 @@ _SILENT_SLEEP = lambda _s: None  # noqa: E731
 def _base_kwargs(runner, **over):
     kw = dict(
         runner=runner,
+        pusher=FakePusher([0]),        # never the real git pusher; push is off unless a test opts in
         sleep=_SILENT_SLEEP,
         clock=FakeClock(step=0.0),     # time never advances -> runtime budget never trips
         is_stopped=lambda: False,
@@ -235,6 +261,80 @@ def test_build_runner_argv_default_is_minimal_and_unbilled() -> None:
     assert_true(argv[:2] == ["--max-iterations", "1"], f"unexpected default argv: {argv}")
 
 
+def test_push_disabled_by_default() -> None:
+    runner = FakeRunner([0])
+    pusher = FakePusher([0])
+    code, out = run_daemon(**_base_kwargs(runner, pusher=pusher, max_cycles=1))
+    assert_true(code == 0, f"default daemon should succeed, got {code}")
+    assert_true(pusher.calls == [], "default daemon must NOT push (no pusher call)")
+    assert_true("push: DISABLED" in out, "banner must announce push DISABLED")
+
+
+def test_auto_push_requires_yes_push() -> None:
+    runner = FakeRunner([0])
+    pusher = FakePusher([0])
+    code, out = run_daemon(**_base_kwargs(
+        runner, pusher=pusher, max_cycles=1, auto_push=True, yes_push=False))
+    assert_true(code not in (0, None), f"--auto-push without --yes-push must fail closed, got {code}")
+    assert_true(runner.calls == [], "no cycle may run when push enablement fails closed")
+    assert_true(pusher.calls == [], "no push may run when push enablement fails closed")
+
+
+def test_auto_push_pushes_each_green_cycle() -> None:
+    runner = FakeRunner([0, 0])
+    pusher = FakePusher([0, 0])
+    code, out = run_daemon(**_base_kwargs(
+        runner, pusher=pusher, max_cycles=2,
+        auto_push=True, yes_push=True,
+        push_remote="origin", push_branch="main", allow_sensitive_push=False,
+    ))
+    assert_true(code == 0, f"all-GREEN pushed cycles should succeed, got {code}")
+    assert_true(len(pusher.calls) == 2, f"expected a push per GREEN cycle, got {len(pusher.calls)}")
+    first = pusher.calls[0]
+    assert_true(first.get("remote") == "origin", f"remote must pass through, got {first}")
+    assert_true(first.get("branch") == "main", f"branch must pass through, got {first}")
+    assert_true(first.get("allow_sensitive") is False, f"sensitive flag must pass through, got {first}")
+    assert_true("push: ENABLED" in out, "banner must announce push ENABLED")
+
+
+def test_push_failure_stops_daemon_fail_closed() -> None:
+    runner = FakeRunner([0, 0, 0])
+    pusher = FakePusher([2])            # the push is refused/fails on the first cycle
+    code, out = run_daemon(**_base_kwargs(
+        runner, pusher=pusher, max_cycles=3, auto_push=True, yes_push=True))
+    assert_true(code == 2, f"a refused push must stop the daemon with its code, got {code}")
+    assert_true(len(runner.calls) == 1, "daemon must stop after the failing push cycle")
+    assert_true(len(pusher.calls) == 1, "the push was attempted exactly once before stopping")
+    assert_true("STOPS fail-closed" in out, "a fail-closed push stop must be reported")
+
+
+def test_push_systemexit_treated_as_failure() -> None:
+    runner = FakeRunner([0, 0])
+    pusher = FakePusher([SystemExit(2)])
+    code, out = run_daemon(**_base_kwargs(
+        runner, pusher=pusher, max_cycles=2, auto_push=True, yes_push=True))
+    assert_true(code == 2, f"a pusher SystemExit must stop the daemon with its code, got {code}")
+    assert_true(len(runner.calls) == 1, "daemon must stop after the SystemExit push")
+
+
+def test_push_rechecks_stop_lock_before_pushing() -> None:
+    # STOP.lock is absent at the pre-cycle check but appears before the push.
+    state = {"n": 0}
+
+    def flaky_stop():
+        state["n"] += 1
+        return state["n"] >= 2          # 1st call (pre-cycle) False, 2nd (pre-push) True
+
+    runner = FakeRunner([0])
+    pusher = FakePusher([0])
+    kw = _base_kwargs(runner, pusher=pusher, max_cycles=1, auto_push=True, yes_push=True)
+    kw["is_stopped"] = flaky_stop
+    code, out = run_daemon(**kw)
+    assert_true(code not in (0, None), f"a STOP.lock before push must fail closed, got {code}")
+    assert_true(len(runner.calls) == 1, "the GREEN cycle ran before the pre-push STOP.lock check")
+    assert_true(pusher.calls == [], "no push may run once STOP.lock is seen before the push")
+
+
 def test_source_no_model_or_network_and_no_keys() -> None:
     for mod in ("openai", "anthropic", "requests"):
         assert_true(mod not in sys.modules, f"{mod} must not be imported by the daemon")
@@ -276,6 +376,12 @@ def main() -> None:
         test_negative_interval_fails_closed,
         test_argv_carries_runner_flags,
         test_build_runner_argv_default_is_minimal_and_unbilled,
+        test_push_disabled_by_default,
+        test_auto_push_requires_yes_push,
+        test_auto_push_pushes_each_green_cycle,
+        test_push_failure_stops_daemon_fail_closed,
+        test_push_systemexit_treated_as_failure,
+        test_push_rechecks_stop_lock_before_pushing,
         test_source_no_model_or_network_and_no_keys,
         test_no_production_source_modified,
     ]

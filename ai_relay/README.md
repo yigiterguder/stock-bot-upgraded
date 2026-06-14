@@ -292,10 +292,11 @@ call to the unchanged `autonomous_runner`, so cost-safety, the changed-file
 policy, the no-op guard, and the fail-closed verdict handling all still apply.
 
 ```
-python ai_relay/relay_daemon.py                       # DRY-RUN, default bounds
+python ai_relay/relay_daemon.py                       # DRY-RUN, default bounds, no push
 python ai_relay/relay_daemon.py --max-cycles 10 --interval 120
 python ai_relay/relay_daemon.py --max-runtime 1800    # stop after 30 minutes
 python ai_relay/relay_daemon.py --real-review         # billed; per-cycle OpenAI review
+python ai_relay/relay_daemon.py --auto-push --yes-push  # unattended GREEN push (opt-in)
 python ai_relay/relay_daemon.py --claude-cmd claude.cmd
 ```
 
@@ -328,11 +329,50 @@ runaway):
   closed when Claude makes no change, an exhausted work queue produces a no-op
   cycle → non-zero → the daemon stops. A "finished" daemon stops and asks for a
   human rather than spinning.
-- **Does nothing dangerous itself.** The daemon only reads whether `STOP.lock`
-  exists and sleeps; all repo work, git, Claude, verifiers, analysis, and the
-  relay pipeline happen inside the unchanged runner. It uses no network, reads no
-  API keys, **never pushes**, and changes no trading / config / risk / order /
-  broker / live / account / readiness behaviour.
+- **Does nothing dangerous itself.** Apart from the opt-in push below, the daemon
+  only reads whether `STOP.lock` exists and sleeps; all repo work, git, Claude,
+  verifiers, analysis, and the relay pipeline happen inside the unchanged runner.
+  It uses no network of its own, reads no API keys, and changes no trading /
+  config / risk / order / broker / live / account / readiness behaviour.
+
+#### Unattended GREEN push (opt-in, OFF by default)
+
+By default the daemon **still never pushes** — a GREEN cycle leaves Claude's local
+commit on your machine for you to push by hand. For a *fully* unattended loop you
+can opt into pushing that commit after each GREEN cycle:
+
+```
+python ai_relay/relay_daemon.py --auto-push --yes-push
+python ai_relay/relay_daemon.py --auto-push --yes-push --push-remote origin --push-branch main
+python ai_relay/relay_daemon.py --auto-push --yes-push --allow-sensitive-push   # bypass the GREEN gate
+```
+
+The push is gated hard and is delegated to `auto_push.py` — the **one** relay
+component allowed to run `git push`:
+
+- **Two-token opt-in.** It runs only with **both** `--auto-push` and the typed
+  `--yes-push`. `--auto-push` alone **fails closed**, so a stray flag can never
+  start pushing.
+- **Committed work only.** It pushes only commits Claude already made; a **dirty
+  working tree fails closed**. The daemon never runs `git add`/`commit` itself.
+- **GREEN paths only.** Every file in the unpushed commits is re-classified by the
+  deterministic `escalation_policy`. If the set is anything worse than **GREEN**
+  (production / config / risk / live / order / broker / readiness / secret /
+  runtime-artifact paths) it **fails closed**. `--allow-sensitive-push` is the
+  only override and must be passed deliberately.
+- **Fast-forward only, never force.** It refuses unless the remote ref is an
+  ancestor of HEAD, and **never** passes `--force` / `-f` / `--force-with-lease`
+  or a `+` refspec (the push module's allowlist rejects those outright). A
+  diverged remote fails closed.
+- **Existing remote branch only.** It will not *create* a new remote branch
+  unattended; an unknown `<remote>/<branch>` fails closed.
+- **STOP.lock honoured.** It re-checks `STOP.lock` immediately before each push.
+- A refused or failed push **stops the daemon fail-closed** and propagates the
+  non-zero code — no further cycles run.
+
+You can also run the pusher standalone for a one-shot manual push of the current
+GREEN state (`python ai_relay/auto_push.py --yes-push`); it applies exactly the
+same gates.
 
 ---
 
@@ -354,12 +394,19 @@ never lower it. A GREEN-vs-RED disagreement is surfaced as a `MISMATCH` note.
 The effective verdict and recommended action appear both in the terminal summary
 and in `ai_relay/tasks/relay_pipeline_status.md`.
 
-### Pushing requires explicit user approval
+### Pushing requires explicit, deliberate opt-in
 
-The relay **never pushes**. No `git push` happens automatically, and you should
-**not push without explicit user approval**, regardless of a GREEN verdict. A
-GREEN verdict authorises at most a *local* commit; pushing is a separate,
-human-approved decision.
+By default the relay **never pushes** — every component (pipeline, loop, runner,
+and the bare daemon) leaves a GREEN verdict as at most a *local* commit, and
+pushing remains a separate human decision. There is exactly **one** way to push
+automatically: launching the daemon with the deliberate two-token
+`--auto-push --yes-push` opt-in (see *Unattended GREEN push* above). Even then the
+push is constrained to a clean, GREEN-classified, fast-forward, never-forced push
+to an existing remote branch, and fails closed otherwise. If you have not passed
+that opt-in, nothing in the relay will ever run `git push`. Treat enabling it as
+the standing approval to push GREEN commits unattended, and review the
+`--allow-sensitive-push` override especially carefully — it bypasses the
+GREEN-only gate.
 
 ---
 
