@@ -1,0 +1,116 @@
+# AI Relay — Best Practices in Production
+
+This page collects operating guidance for running the **AI relay**
+(`ai_relay/`) safely in a real, day-to-day workflow. It is operator
+documentation only: it changes no trading, config, risk, order, broker, live,
+account-mode, or readiness behaviour. For the subsystem map see
+[`docs/ai_relay_overview.md`](ai_relay_overview.md); for the full command
+runbook and recovery steps see [`ai_relay/README.md`](../ai_relay/README.md).
+
+The relay is already fail-closed by construction. These practices are about
+**keeping it that way under real use** — not about loosening any gate.
+
+---
+
+## 1. Stay in DRY-RUN until you have a reason not to
+
+A bare `python ai_relay/relay_pipeline.py` is a **free dry run**: it makes no
+OpenAI call and needs no API key. Use it to confirm the chain is healthy before
+ever spending credit.
+
+- Reach for `--real` / `--yes-real` only when you genuinely need an OpenAI
+  verdict on a specific change, not as a default.
+- Remember the three separate billing surfaces: your **Claude Code Pro**
+  subscription, the **Anthropic API**, and the **OpenAI API**. The relay never
+  calls Anthropic; the only paid external call it can make is to OpenAI, and
+  only in real mode. Pro does **not** cover that OpenAI usage.
+
+## 2. Treat `STOP.lock` as a real stop, not a nuisance
+
+`safety_guard.py` writes `ai_relay/STOP.lock` when it detects a blocked pattern
+(a live-mode flag, an order-submit call, a config/risk edit, secret handling,
+…). While the lock exists, the relay refuses to run.
+
+- Before deleting the lock, read `ai_relay/logs/audit_log.md` and the named
+  hits to understand **why** it tripped.
+- Confirm (or fix) the underlying change, **then** remove the lock. Never delete
+  `STOP.lock` reflexively just to make the pipeline run again.
+
+## 3. Keep the allowed-file scope tight
+
+The autonomous runner enforces the `Allowed files:` (and optional `Forbidden:`)
+list declared in the next-action prompt, and `Forbidden` always wins. This is
+the gate that stops an over-broad edit from reaching a GREEN verdict.
+
+- Prefer the smallest, most specific allow-list that lets the task succeed; a
+  narrow list is a feature, not a limitation.
+- Never widen the list to "unblock" a run. If a change needs a protected path,
+  that is a signal to stop and review, not to relax the gate.
+- Auto-plan only ever proposes GREEN-classified paths (verifier / test / docs /
+  `ai_relay` tooling); a single YELLOW or RED path fails the whole plan closed.
+  Do not hand-edit a rendered plan to add paths the classifier would reject.
+
+## 4. Respect the verdict — worst-of-two wins
+
+The consumer reconciles the reviewer's stated verdict with the local
+deterministic `escalation_policy` and takes the **worse** of the two.
+
+- **GREEN → PROCEED:** a *local* commit is safe.
+- **YELLOW → HOLD:** stop and get a human review before any commit.
+- **RED → ESCALATE:** do not commit; human approval required.
+
+A `MISMATCH` note (e.g. reviewer GREEN vs. local RED) is a prompt to investigate,
+never to override. Escalate to a human rather than relaxing a gate.
+
+## 5. Make pushing a deliberate, separate decision
+
+By default **nothing in the relay ever runs `git push`** — a GREEN verdict
+authorises at most a local commit. The only automatic push path is launching the
+daemon with the explicit two-token `--auto-push --yes-push` opt-in, and even then
+the push is constrained to a clean, GREEN-classified, fast-forward, never-forced
+push to an existing remote branch.
+
+- Treat enabling `--auto-push --yes-push` as standing approval to push GREEN
+  commits unattended — turn it on only when you mean it.
+- Scrutinise `--allow-sensitive-push` especially hard: it bypasses the
+  GREEN-only push gate. Avoid it in routine operation.
+
+## 6. Bound unattended runs
+
+The loop, runner, and daemon are all hard-capped so they cannot run away. In
+production, set bounds that match the work in front of you rather than leaning on
+the maximums:
+
+- Use `--max-iterations` (runner, hard cap 3) and `--max-cycles` /
+  `--max-runtime` (daemon) to fit the actual queue.
+- A no-op Claude run fails closed by design, so an exhausted work queue stops the
+  daemon and asks for a human. Let it stop — do not coax it to keep spinning.
+
+## 7. Verify before you trust a GREEN
+
+The runner only accepts a GREEN after Claude makes a real change and the local
+checks pass. Keep that discipline when operating by hand:
+
+- After any change, run the `verify_*.py` suite and `python run_analysis.py`
+  before committing.
+- Inspect outputs read-only with `relay_operator.py` (`status`, `show-next`,
+  `show-review`, …) rather than editing task files directly.
+
+## 8. Keep runtime artifacts out of version control
+
+Everything under `ai_relay/tasks/`, `ai_relay/logs/`, and `ai_relay/STOP.lock`
+is gitignored and regenerated each run. Never commit these; if one appears
+staged, unstage it rather than letting it into history.
+
+---
+
+## Quick checklist
+
+- [ ] Dry run first; go `--real` only when a verdict is actually needed.
+- [ ] `STOP.lock` investigated (audit log read) before it is ever removed.
+- [ ] Allow-list is as narrow as the task permits; no protected paths.
+- [ ] Verdict respected — worst-of-two; YELLOW/RED go to a human.
+- [ ] Push only via the deliberate `--auto-push --yes-push` opt-in.
+- [ ] Unattended bounds set to the real workload.
+- [ ] `verify_*.py` + `run_analysis.py` green before any commit.
+- [ ] No `ai_relay/tasks/`, `ai_relay/logs/`, or `STOP.lock` committed.
