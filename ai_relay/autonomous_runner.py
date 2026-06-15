@@ -24,14 +24,18 @@ It is deliberately conservative:
     are always written under ``ai_relay/tasks/`` and a safe tail is printed on
     failure.
   * **Changed-file policy.** Before any verifier/analysis/pipeline runs, the
-    runner inspects the files Claude changed (``git status`` + ``git diff
-    --name-only``, including any new commit) and enforces the prompt's policy: an
-    ``Allowed files:`` allow-list (every change must match it) and an optional
-    ``Forbidden:`` deny-list (always wins). With no ``Allowed files:`` section it
-    is conservative — only relay runtime artifacts under ``ai_relay/tasks/`` are
-    tolerated, otherwise it fails closed and requires an explicit allow-list. It
-    prints the changed files and the violation reason and never auto-restores
-    files.
+    runner inspects the files Claude changed (``git status --untracked-files=all``
+    + ``git diff --name-only``, including any new commit) and enforces the
+    prompt's policy: an ``Allowed files:`` allow-list (every change must match it)
+    and an optional ``Forbidden:`` deny-list (always wins). Untracked files are
+    enumerated individually (``-uall``) so a newly created untracked *directory*
+    cannot collapse to a single ``dir/`` entry and hide the files inside it from
+    the ``Forbidden`` deny-list (or wrongly satisfy an ``Allowed`` directory
+    entry); any directory-style entry that still reaches the policy fails closed.
+    With no ``Allowed files:`` section it is conservative — only relay runtime
+    artifacts under ``ai_relay/tasks/`` are tolerated, otherwise it fails closed
+    and requires an explicit allow-list. It prints the changed files and the
+    violation reason and never auto-restores files.
   * **Bounded.** ``--max-iterations`` defaults to 1 and is hard-capped at
     ``MAX_ITER_CAP`` (a larger value is clamped, ``< 1`` fails closed); the loop
     can never run indefinitely.
@@ -553,9 +557,18 @@ def _name_only(cmd: list[str]) -> set[str]:
 
 
 def changed_files(before_head: str, after_head: str) -> set[str]:
-    """Every repo path Claude touched: working tree + staged + any new commit(s)."""
+    """Every repo path Claude touched: working tree + staged + any new commit(s).
+
+    ``--untracked-files=all`` is required: a bare ``git status --porcelain``
+    collapses a newly created *untracked directory* into a single ``?? dir/``
+    entry and never lists the files inside it. That would let the changed-file
+    policy see only the directory — silently hiding (and so failing to deny via
+    ``Forbidden:``) every file Claude wrote inside it, and over-granting any
+    ``Allowed files:`` directory entry. ``-uall`` makes git enumerate each
+    untracked file individually so the policy evaluates real file paths.
+    """
     files: set[str] = set()
-    cp = _run(["git", "status", "--porcelain"])
+    cp = _run(["git", "status", "--porcelain", "--untracked-files=all"])
     if cp.returncode != 0:
         fail_closed("`git status` failed while collecting changed files")
     for raw in (cp.stdout or "").splitlines():
@@ -591,6 +604,19 @@ def enforce_changed_file_policy(prompt_text: str, changed: set[str]) -> None:
     print("[policy] files changed by Claude:")
     for f in ordered:
         print(f"  - {f}")
+
+    # Defence in depth: changed_files() enumerates untracked files individually
+    # (git -uall), so a collapsed untracked-directory entry ('dir/') should never
+    # reach here. If one ever does (older git, an unexpected porcelain form), the
+    # policy cannot reason about it at file granularity — a directory entry could
+    # hide forbidden files and would wrongly satisfy an Allowed directory entry —
+    # so fail closed rather than evaluate a directory as if it were a single file.
+    dir_entries = [f for f in ordered if f.endswith("/")]
+    if dir_entries:
+        fail_closed(
+            "changed set contains un-enumerated directory entries (cannot apply the "
+            "file-level policy to a whole directory): " + ", ".join(dir_entries)
+        )
 
     # Forbidden takes precedence whether or not an Allowed list is present.
     if forbidden:

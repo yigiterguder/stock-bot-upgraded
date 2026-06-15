@@ -39,6 +39,10 @@ that the bounded autonomous runner is safe and fail-closed:
        * a Forbidden: entry fails closed (and takes precedence over Allowed)
        * a missing Allowed files section fails closed for non-runtime repo changes
        * out-of-policy changes never reach the verifiers or the relay pipeline
+ 17. untracked directories cannot evade the changed-file policy:
+       * changed_files lists untracked files individually (git --untracked-files=all)
+       * a collapsed 'dir/' entry that still reaches the policy fails closed
+       * a forbidden file created inside an otherwise-allowed untracked dir is denied
 
 The Claude command and every other subprocess are mocked through
 autonomous_runner._raw_run, so nothing here spawns Claude, calls OpenAI, or hits
@@ -847,6 +851,83 @@ def test_policy_missing_allowed_tolerates_runtime_artifacts() -> None:
     reset()
 
 
+def test_changed_files_enumerates_untracked_with_uall() -> None:
+    # A bare `git status --porcelain` collapses an untracked directory into a
+    # single 'dir/' entry; changed_files must request --untracked-files=all so the
+    # files inside are enumerated and reach the file-level policy individually.
+    rec: list = []
+
+    def fake(cmd, **kwargs):
+        rec.append(list(cmd))
+        return _cp(cmd, 0, stdout="")
+
+    with Patches(_raw_run=fake):
+        ar.changed_files("", "")
+    statuses = [c for c in rec if c[:2] == ["git", "status"]]
+    assert_true(statuses, "changed_files must call git status")
+    assert_true(all("--untracked-files=all" in c for c in statuses),
+                "git status must pass --untracked-files=all to expand untracked dirs")
+    reset()
+
+
+def test_changed_files_collects_expanded_untracked_paths() -> None:
+    # With -uall git lists each untracked file under a new directory individually;
+    # changed_files must surface every one of them (not the collapsed 'dir/').
+    untracked = ["docs/new/readme.md", "docs/new/sub/notes.txt"]
+
+    def fake(cmd, **kwargs):
+        if cmd[:2] == ["git", "status"]:
+            return _cp(cmd, 0, stdout="".join(f"?? {p}\n" for p in untracked))
+        return _cp(cmd, 0, stdout="")          # diffs add nothing here
+
+    with Patches(_raw_run=fake):
+        files = ar.changed_files("", "")
+    for p in untracked:
+        assert_true(p in files, f"expanded untracked file must be collected: {p}")
+    assert_true(not any(f.endswith("/") for f in files),
+                "no collapsed directory entry should survive enumeration")
+    reset()
+
+
+def test_policy_collapsed_directory_entry_fails_closed() -> None:
+    # Defence in depth: a trailing-slash directory entry must never be evaluated
+    # as a single file, even when an Allowed directory entry would match it.
+    prompt = ("Relay verdict: GREEN — recommended action: PROCEED.\n"
+              "Allowed files:\n- docs/\n")
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            ar.enforce_changed_file_policy(prompt, {"docs/subdir/"})
+        raise AssertionError("a collapsed directory entry must fail closed")
+    except SystemExit as exc:
+        assert_true(exc.code not in (0, None), "a directory entry must exit non-zero")
+    out = buf.getvalue()
+    assert_true("directory" in out.lower(),
+                "the violation must explain a directory entry was refused")
+    reset()
+
+
+def test_policy_forbidden_inside_untracked_dir_now_caught() -> None:
+    # The point of -uall: a forbidden file created inside an otherwise-allowed
+    # untracked directory is now enumerated and denied (previously it was hidden
+    # behind the collapsed 'dir/' entry and slipped past Forbidden).
+    prompt = ("Relay verdict: GREEN — recommended action: PROCEED.\n"
+              "Allowed files:\n- docs/\n"
+              "Forbidden:\n- docs/secret.py\n")
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            ar.enforce_changed_file_policy(
+                prompt, {"docs/readme.md", "docs/secret.py"})
+        raise AssertionError("a forbidden file inside an untracked dir must fail closed")
+    except SystemExit as exc:
+        assert_true(exc.code not in (0, None), "the forbidden file must exit non-zero")
+    out = buf.getvalue()
+    assert_true("forbidden" in out.lower(), "the violation must cite the Forbidden policy")
+    assert_true("docs/secret.py" in out.lower(), "the forbidden file must be named")
+    reset()
+
+
 def main() -> None:
     tests = [
         test_missing_claude_cli_fails_closed,
@@ -887,6 +968,10 @@ def main() -> None:
         test_policy_forbidden_file_fails,
         test_policy_missing_allowed_fails_for_repo_changes,
         test_policy_missing_allowed_tolerates_runtime_artifacts,
+        test_changed_files_enumerates_untracked_with_uall,
+        test_changed_files_collects_expanded_untracked_paths,
+        test_policy_collapsed_directory_entry_fails_closed,
+        test_policy_forbidden_inside_untracked_dir_now_caught,
     ]
 
     passed = 0
