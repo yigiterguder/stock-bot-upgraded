@@ -83,3 +83,27 @@ python run_analysis.py                  # regenerates reports/, prints LIVE BLOC
 
 The other `verify_*.py` scripts in the repo root follow the same convention
 (stdlib-only, exit `0` on success) and can be run the same way.
+
+## AI relay
+
+The **AI relay** (`ai_relay/`) is a local, fail-closed subsystem that lets
+**Claude Code** (the implementer) hand a finished change to an **OpenAI** model
+for a GREEN / YELLOW / RED review, or have it propose the next small, safe task —
+*without* ever touching trading, config, risk, order, broker, live, account-mode,
+or readiness behaviour. Claude Code stays the only implementer, OpenAI only ever
+produces text, and **Anthropic is never called**.
+
+Basic usage (cost-safe by default — a bare run is a free DRY-RUN that makes no
+OpenAI call and needs no API key):
+
+```
+python ai_relay/relay_pipeline.py            # run the full relay (free DRY-RUN)
+python ai_relay/relay_pipeline.py --real     # billed: needs OPENAI_API_KEY, prompts to type REAL
+python ai_relay/relay_operator.py status     # read-only: STOP.lock + task files + latest status
+python ai_relay/relay_operator.py show-next  # print the generated next-action prompt
+```
+
+Runtime outputs land in the gitignored `ai_relay/tasks/`. For the full operator
+runbook (every command, the push gate, and recovery steps) see
+[`ai_relay/README.md`](ai_relay/README.md); for a high-level map see
+[`docs/ai_relay_overview.md`](docs/ai_relay_overview.md).
