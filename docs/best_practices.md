@@ -96,7 +96,33 @@ checks pass. Keep that discipline when operating by hand:
 - Inspect outputs read-only with `relay_operator.py` (`status`, `show-next`,
   `show-review`, …) rather than editing task files directly.
 
-## 8. Keep runtime artifacts out of version control
+## 8. Treat every error as fail-closed
+
+Errors are not exceptions to the safety model — they are part of it. The relay is
+built so that *any* failure (a dropped network call, an OpenAI timeout or rate
+limit, malformed/unparseable JSON from the reviewer, a verifier that exits
+non-zero, an interrupted run) resolves to "no GREEN, no commit." Keep that
+posture when operating by hand: an absent or unreadable verdict is **not** a
+pass.
+
+- **A failed external call is never a GREEN.** If the OpenAI request errors out
+  or returns something the consumer cannot parse, treat the run as no-verdict and
+  stop — do not retry blindly in real mode, and never hand-write a verdict to
+  paper over the failure.
+- **A failed check is a RED.** If any `verify_*.py` or `run_analysis.py` exits
+  non-zero, do not commit. Fix the underlying cause, re-run the suite clean, and
+  only then proceed; a broken or skipped check is treated as the worse verdict.
+- **Investigate, don't suppress.** When the relay errors, read
+  `ai_relay/logs/audit_log.md` and the run output to find the cause. Never widen
+  the allow-list, delete `STOP.lock`, or relax a gate just to get past an error —
+  see [§2](#2-treat-stoplock-as-a-real-stop-not-a-nuisance) and
+  [§3](#3-keep-the-allowed-file-scope-tight).
+- **A partial or interrupted run leaves only discardable state.** Everything
+  under `ai_relay/tasks/` and `ai_relay/logs/` is regenerated each run, so a
+  half-finished run commits nothing — re-run from a clean tree rather than trying
+  to repair task files by hand.
+
+## 9. Keep runtime artifacts out of version control
 
 Everything under `ai_relay/tasks/`, `ai_relay/logs/`, and `ai_relay/STOP.lock`
 is gitignored and regenerated each run. Never commit these; if one appears
@@ -110,6 +136,7 @@ staged, unstage it rather than letting it into history.
 - [ ] `STOP.lock` investigated (audit log read) before it is ever removed.
 - [ ] Allow-list is as narrow as the task permits; no protected paths.
 - [ ] Verdict respected — worst-of-two; YELLOW/RED go to a human.
+- [ ] Errors treated as fail-closed — no verdict / failed check ⇒ no commit.
 - [ ] Push only via the deliberate `--auto-push --yes-push` opt-in.
 - [ ] Unattended bounds set to the real workload.
 - [ ] `verify_*.py` + `run_analysis.py` green before any commit.
