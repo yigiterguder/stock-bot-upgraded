@@ -128,6 +128,64 @@ Everything under `ai_relay/tasks/`, `ai_relay/logs/`, and `ai_relay/STOP.lock`
 is gitignored and regenerated each run. Never commit these; if one appears
 staged, unstage it rather than letting it into history.
 
+## 10. Worked examples — optimal usage patterns
+
+The principles above are easier to apply against concrete commands. Each example
+below is the *recommended* shape of a common task; the sections it draws on are
+linked so the reasoning stays one click away.
+
+**A routine safe change — dry run first, real only if you need a verdict
+([§1](#1-stay-in-dry-run-until-you-have-a-reason-not-to)).** Confirm the chain is
+healthy for free before spending any OpenAI credit:
+
+```
+python ai_relay/relay_pipeline.py            # free DRY-RUN — no OpenAI call, no key
+python ai_relay/relay_pipeline.py --real     # billed; only when a real verdict is needed
+```
+
+**Read the state before you act on it
+([§7](#7-verify-before-you-trust-a-green)).** Inspect task files with the
+read-only operator instead of opening or editing them by hand:
+
+```
+python ai_relay/relay_operator.py status      # STOP.lock + task presence + latest status
+python ai_relay/relay_operator.py show-next    # the rendered next-action prompt
+```
+
+**Scope every next-action prompt as narrowly as the task allows
+([§3](#3-keep-the-allowed-file-scope-tight)).** A precise allow-list is what lets
+a docs change reach GREEN while still failing closed on an over-broad edit:
+
+```
+## Allowed files:
+- docs/best_practices.md
+```
+
+Edit the doc, then prove it green before committing
+([§7](#7-verify-before-you-trust-a-green)):
+
+```
+python verify_ai_relay_docs.py && python run_analysis.py   # then a local commit only
+```
+
+**Bound an unattended run to the work in front of you
+([§6](#6-bound-unattended-runs)).** Set explicit caps rather than leaning on the
+maximums; an exhausted queue is meant to stop and ask for a human:
+
+```
+python ai_relay/relay_daemon.py --max-cycles 3 --interval 30   # DRY-RUN, no commit, no push
+```
+
+**Recover from a `STOP.lock` deliberately, never reflexively
+([§2](#2-treat-stoplock-as-a-real-stop-not-a-nuisance)).** Read the audit log and
+confirm the change is safe *before* the lock is removed:
+
+```
+python ai_relay/relay_operator.py status      # see that STOP.lock is present
+# read ai_relay/logs/audit_log.md and the named hits; fix/confirm the change, then:
+python -c "import pathlib; pathlib.Path('ai_relay/STOP.lock').unlink(missing_ok=True)"
+```
+
 ---
 
 ## Quick checklist
