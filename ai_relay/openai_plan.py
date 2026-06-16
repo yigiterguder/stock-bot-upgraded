@@ -28,9 +28,12 @@ Hard safety rules (mirror openai_review.py / api_bridge.py discipline):
   * The ONLY file written is ai_relay/tasks/openai_plan.md (a gitignored runtime
     artifact). It never writes claude_next_prompt.md itself — promoting the plan
     into the runner's next prompt is the daemon's explicit, separate step.
-  * Every proposed file must classify GREEN via escalation_policy; any
-    YELLOW/RED proposal (or an empty file list) fails closed and no plan is
-    written.
+  * Every proposed file must anchor to a real, in-tree location (a path that
+    only *looks* GREEN but does not exist anywhere — an invented module, a
+    typo'd verifier, an out-of-tree/traversal path — is a hallucinated target
+    and fails closed before classification) AND classify GREEN via
+    escalation_policy; any YELLOW/RED proposal (or an empty file list) fails
+    closed and no plan is written.
   * The ONLY shell command this script may run is the existing local
     ``python ai_relay/safety_guard.py <plan>``. Anything else fails closed.
   * It never runs git add / commit / push and never touches trading / strategy /
@@ -91,7 +94,8 @@ PROMPT_INSTRUCTIONS = (
     "FILES:\n"
     "- <relative path the task will touch>\n"
     f"List 1-{MAX_PLAN_FILES} files; only ai_relay tooling, verify_*.py, tests, "
-    "or *.md docs.\n"
+    "or *.md docs. Use real repo-relative paths: an existing file to edit, or a "
+    "new file inside an existing directory. Do NOT invent directories or modules.\n"
 )
 
 # Canned plan used by --dry-run. Must NOT contain any pattern that
@@ -237,12 +241,72 @@ def parse_plan(raw: str) -> tuple[str, str, list[str]]:
     return task, rationale, ordered
 
 
+def _anchor_reason(rel: str) -> Optional[str]:
+    """Return a rejection reason if ``rel`` is not a real, contained repo target.
+
+    The escalation_policy classifies a path by its *shape* (a name that looks
+    like an ai_relay tool / verifier / doc), which a model can satisfy with a
+    target that does not exist anywhere in the tree. This anchors each proposed
+    path to the actual repository so a hallucinated location cannot pass:
+
+      * it must be a repo-relative path (no absolute / drive-letter / UNC path
+        and no leading slash);
+      * it must not climb out of the tree with ``..`` segments and, once
+        resolved, must stay inside REPO_ROOT;
+      * it must not point at an existing directory (a target is a file); and
+      * it must either already exist as a file (a real edit target) or land in
+        a directory that already exists (a plausible new file in a real place).
+
+    A new file in a real directory is allowed — that is a legitimate GREEN task
+    (e.g. a new verifier or doc) — but an invented directory tree or a typo'd
+    path that resolves nowhere is refused.
+    """
+    if not rel:
+        return "empty path"
+    if rel.startswith("/") or rel.startswith("\\"):
+        return "absolute path (not repo-relative)"
+    if re.match(r"^[A-Za-z]:", rel) or rel.startswith("//"):
+        return "drive-letter / UNC path (not repo-relative)"
+    if any(seg == ".." for seg in rel.split("/")):
+        return "path traversal ('..') is not allowed"
+
+    repo = REPO_ROOT.resolve()
+    candidate = (REPO_ROOT / rel).resolve()
+    if not candidate.is_relative_to(repo):
+        return "path escapes the repository root"
+    if candidate.is_dir():
+        return "target is an existing directory, not a file"
+    if candidate.exists():
+        return None                                # real existing file: valid edit target
+    if not candidate.parent.is_dir():
+        return "target directory does not exist in the repo (hallucinated location)"
+    return None                                    # new file in a real directory: allowed
+
+
+def validate_repo_targets(files: list[str]) -> None:
+    """Fail closed unless every proposed path anchors to a real repo location.
+
+    Runs before the escalation_policy GREEN gate: a path that merely *looks*
+    GREEN but does not correspond to anything in the tree (an invented module,
+    a typo'd verifier, an out-of-tree path) is a hallucinated target and refuses
+    the whole plan before it can be classified or rendered.
+    """
+    offenders = [(f, reason) for f in files if (reason := _anchor_reason(f))]
+    if offenders:
+        print("[openai-plan] proposed hallucinated/out-of-tree targets; refusing the plan:")
+        for f, reason in offenders:
+            print(f"  - {f} — {reason}")
+        fail_closed("at least one proposed file is not a real repo target")
+
+
 def validate_files(files: list[str]) -> list[str]:
     """Fail closed unless every proposed file classifies GREEN.
 
     This is the hard gate: OpenAI's free-text file list is never trusted. Each
-    path is run through the deterministic local escalation_policy; a single
-    non-GREEN (or an empty list, or too many files) refuses the whole plan.
+    path is first anchored to a real repo location (``validate_repo_targets``)
+    so a hallucinated target cannot slip through, then run through the
+    deterministic local escalation_policy; a single non-GREEN (or an empty list,
+    or too many files) refuses the whole plan.
     """
     if not files:
         fail_closed("model proposed no files to change; cannot build a plan")
@@ -251,6 +315,8 @@ def validate_files(files: list[str]) -> list[str]:
             f"model proposed {len(files)} files (cap {MAX_PLAN_FILES}); "
             "refusing an over-broad plan"
         )
+
+    validate_repo_targets(files)                   # fail-closed on any hallucinated target
 
     classification = ep.classify(files)
     offenders = [f for f in classification.findings if f.level != ep.GREEN]
