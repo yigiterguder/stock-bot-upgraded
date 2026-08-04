@@ -27,7 +27,10 @@ bot's assert_order_allowed / _live_trading_blocked, so ALPACA_PAPER=False with
 GO_LIVE=False blocks every order type exactly as before.
 """
 import datetime
+import hashlib
 import math
+
+from execution import broker_guard
 
 
 _SDK_CACHE = None
@@ -66,7 +69,10 @@ def normalize_order_price(price):
     return round(price, 4)
 
 
-def submit_alpaca_market_order(symbol, side, qty, client_order_id):
+def submit_alpaca_market_order(symbol, side, qty, client_order_id, *,
+                               intent=None, guard=None):
+    """Plain market order. ``side`` alone does not reveal intent, so an omitted
+    ``intent`` normalizes to UNKNOWN and is BLOCKED at the boundary."""
     _b = _bot()
     s = _sdk()
     _b.assert_order_allowed(f"market order {symbol} {side} qty={qty}")
@@ -79,7 +85,11 @@ def submit_alpaca_market_order(symbol, side, qty, client_order_id):
         client_order_id=client_order_id,
     )
 
-    return _b.get_trading_client().submit_order(order_data=req)
+    return broker_guard.authorized_submit(
+        intent, f"market order {symbol} {side} qty={qty}",
+        lambda: _b.get_trading_client().submit_order(order_data=req),
+        **(guard or {}),
+    )
 
 
 def submit_alpaca_bracket_order(
@@ -89,6 +99,8 @@ def submit_alpaca_bracket_order(
     tp_price,
     sl_price,
     client_order_id,
+    *,
+    guard=None,
 ):
     """Submit a real Alpaca bracket order: market parent + OCO TP/SL children.
 
@@ -127,10 +139,19 @@ def submit_alpaca_bracket_order(
         ),
         client_order_id=client_order_id,
     )
-    return _b.get_trading_client().submit_order(order_data=req)
+    # RISK_INCREASING_ENTRY: the authoritative latch re-read happens inside the
+    # account-scoped lock, immediately before this submit - not at the far-away
+    # orchestration gate.
+    return broker_guard.authorized_submit(
+        broker_guard.RISK_INCREASING_ENTRY,
+        f"bracket order {symbol} {side} qty={qty}",
+        lambda: _b.get_trading_client().submit_order(order_data=req),
+        **(guard or {}),
+    )
 
 
-def submit_stop_loss_order(symbol, position, sl_price):
+def submit_stop_loss_order(symbol, position, sl_price, *, guard=None,
+                           episode_id=None):
     _b = _bot()
     s = _sdk()
     # Live gate: no order type may bypass the live switch. Returns None
@@ -189,10 +210,21 @@ def submit_stop_loss_order(symbol, position, sl_price):
             )
             return False
 
-    client_order_id = (
-        f"safety_sl_{symbol}_"
-        f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-    )
+    # Retry-stable, episode-scoped id. A wall-clock stamp made two processes a
+    # second apart produce DIFFERENT ids, so the broker accepted both and the
+    # position ended up with two live stops. The episode id comes from a
+    # position-protection episode persisted under the mutation lock, so it is
+    # stable across retries and restarts for THIS position and different for a
+    # later position that happens to share symbol/side/qty/price.
+    # No episode id (a direct caller) still gets a deterministic id rather than
+    # a clock stamp, but callers on the recovery path always supply one.
+    if episode_id:
+        client_order_id = f"safety_sl_{symbol}_{episode_id}"
+    else:
+        _fallback = hashlib.sha256(
+            f"{symbol}|{pos_side}|{qty}|{normalize_order_price(sl_price)}".encode()
+        ).hexdigest()[:16]
+        client_order_id = f"safety_sl_{symbol}_u{_fallback}"
 
     req = s.StopOrderRequest(
         symbol=symbol,
@@ -204,7 +236,13 @@ def submit_stop_loss_order(symbol, position, sl_price):
     )
 
     try:
-        order = _b.get_trading_client().submit_order(order_data=req)
+        # PROTECTIVE_ORDER: never latch-blocked, but still serialized on the
+        # account lock so two concurrent recovery runs cannot double-attach.
+        order = broker_guard.authorized_submit(
+            broker_guard.PROTECTIVE_ORDER, f"protective stop {symbol}",
+            lambda: _b.get_trading_client().submit_order(order_data=req),
+            **(guard or {}),
+        )
         print(
             f"[STOP ATTACHED] {symbol} raw_position_qty={raw_qty} "
             f"stop_qty={qty} sl={sl_price:.2f} id={order.id}"

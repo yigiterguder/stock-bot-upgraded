@@ -52,6 +52,10 @@ _PAPER_STATE_SCHEMA = {
     "daily_guard": dict,
     "last_safety_stop_order_id": dict,
     "active_tp_price": dict,
+    # P0 Phase 1: entries removed from pending_orders when the safety latch
+    # engaged. They are NOT executable and are never auto-restored - a
+    # replacement requires a fresh scheduling decision.
+    "quarantined_orders": dict,
 }
 
 
@@ -193,15 +197,116 @@ def save_paper_trade_state(state):
         # Atomic publish: os.replace is atomic on the same filesystem, so a
         # reader never observes a half-written state file.
         os.replace(tmp, PAPER_TRADE_STATE_FILE)
+        return True
     except Exception as e:
         print(f"[DATA] paper_state_write_failed error={type(e).__name__}:{e}")
         try:
             os.remove(tmp)
         except OSError:
             pass
+        return False
+
+
+def quarantine_pending_entries(state, reason, *, saver=None):
+    """Move every pending entry out of executable state. Returns a result dict.
+
+    Called when the safety latch engages. Pending entries created BEFORE the
+    safety event must never fire afterwards - not when the latch is legitimately
+    cleared, and not if someone deletes the latch file. Physically relocating
+    them to ``quarantined_orders`` is what guarantees that: after this runs there
+    is no executable pre-latch intent left to reactivate. A replacement entry
+    requires a fresh scheduling decision through queue_pending_paper_order.
+
+    Fail-closed: if the atomic state write does not succeed, ``persisted`` is
+    False and the caller must keep entry execution blocked.
+    """
+    pending = dict(state.get("pending_orders") or {})
+    quarantined = state.setdefault("quarantined_orders", {})
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+    for symbol, entry in pending.items():
+        record = dict(entry)
+        record["quarantined_at_utc"] = stamp
+        record["quarantine_reason"] = str(reason)
+        quarantined[f"{symbol}@{stamp}"] = record
+        try:
+            append_execution_journal(
+                "PENDING_QUARANTINED", symbol,
+                direction=entry.get("direction", ""),
+                status="quarantined",
+                setup_rank=entry.get("setup_rank", ""),
+                atr_at_signal=entry.get("atr_at_signal", ""),
+                signal_bar_time=entry.get("signal_date", ""),
+                reason="safety_latch_engaged",
+                reason_detail=str(reason),
+            )
+        except Exception as e:
+            print(f"[JOURNAL WARN] PENDING_QUARANTINED {symbol}: {type(e).__name__}:{e}")
+
+    state["pending_orders"] = {}
+    persisted = bool((saver or save_paper_trade_state)(state))
+    if not persisted:
+        print(
+            "[SAFETY LATCH][CRITICAL] pending-entry quarantine could NOT be "
+            "persisted; entry execution must stay blocked"
+        )
+    print(
+        f"[SAFETY LATCH] quarantined {len(pending)} pending entr"
+        f"{'y' if len(pending) == 1 else 'ies'} ({sorted(pending)}) persisted={persisted}"
+    )
+    return {"quarantined": sorted(pending), "persisted": persisted, "reason": str(reason)}
 
 
 def queue_pending_paper_order(state, symbol, setup, signal_time):
+    """Queue a pending entry ATOMICALLY with the latch + generation state.
+
+    P0-B: the latch check, the generation read, the pending creation and the
+    durable save all happen inside ONE environment-mutation-lock critical
+    section. Previously they were separate, so a latch engaged by a peer between
+    the check and the write left an executable queued entry behind.
+
+    Broker account identity is deliberately NOT required to queue - the
+    environment lock is sufficient, and an engaged identity-less or foreign
+    latch still blocks fail-closed via entry_block_reasons().
+    """
+    from execution import broker_guard
+    with broker_guard.mutation_lock(broker_guard._safe_environment()):
+        return _queue_pending_paper_order_locked(state, symbol, setup, signal_time)
+
+
+def _queue_pending_paper_order_locked(state, symbol, setup, signal_time):
+    # Never schedule a future entry while the safety latch is engaged.
+    # Scheduling is a risk-increasing act even though no order reaches the
+    # broker yet, because the intent persists across restarts. Re-read from
+    # disk here, holding the lock - this is the authoritative check.
+    from execution import safety_latch
+    _latch = safety_latch.entry_block_reasons()
+    if _latch:
+        print(f"[ENTRY BLOCK] {symbol} pending entry NOT queued: {_latch[0]}")
+        append_execution_journal(
+            "PENDING_BLOCKED_LATCH", symbol,
+            direction=setup.get("direction", ""), status="rejected_safety_latch",
+            setup_rank=setup.get("setup_rank", ""),
+            reason="safety_latch_engaged", reason_detail=_latch[0],
+        )
+        return False
+
+    # Durable generation barrier: every queued entry is stamped with the token
+    # current at queue time, and execution requires an exact match. A missing /
+    # corrupt / unreadable barrier blocks scheduling outright (fail closed).
+    from state import entry_barrier
+    try:
+        generation = entry_barrier.require_generation()
+    except entry_barrier.GenerationUnavailable as e:
+        print(f"[ENTRY BLOCK] {symbol} pending entry NOT queued: {e}")
+        append_execution_journal(
+            "PENDING_BLOCKED_GENERATION", symbol,
+            direction=setup.get("direction", ""), status="rejected_generation_state",
+            setup_rank=setup.get("setup_rank", ""),
+            reason=e.status, reason_detail=e.detail,
+        )
+        return False
+
     metadata = setup.get("metadata", {}) or {}
     state["pending_orders"][symbol] = {
         "direction": setup["direction"],
@@ -212,7 +317,27 @@ def queue_pending_paper_order(state, symbol, setup, signal_time):
         # Stage 4A: persist entry-time metadata so it survives the state
         # round-trip and can be carried onto ORDER_SUBMITTED at fill time.
         "metadata": metadata,
+        # P0: generation barrier stamp. Execution requires an EXACT match, so an
+        # entry queued before a safety event can never fire after one.
+        "entry_generation": generation,
     }
+
+    # Durably persist BEFORE releasing the lock. A pending entry that exists
+    # only in memory is not a queued entry: a crash would lose it, and a peer
+    # process would not see it. On failure roll the in-memory entry back so no
+    # executable intent survives, and never emit PENDING_QUEUED.
+    if not save_paper_trade_state(state):
+        state["pending_orders"].pop(symbol, None)
+        print(f"[ENTRY BLOCK] {symbol} pending entry NOT queued: the paper "
+              f"state could not be persisted; in-memory entry rolled back")
+        append_execution_journal(
+            "PENDING_QUEUE_PERSIST_FAILED", symbol,
+            direction=setup.get("direction", ""), status="rejected_persist_failed",
+            setup_rank=setup.get("setup_rank", ""),
+            reason="paper_state_persist_failed",
+            reason_detail="pending entry rolled back; not queued",
+        )
+        return False
 
     append_execution_journal(
         "PENDING_QUEUED",
@@ -227,3 +352,4 @@ def queue_pending_paper_order(state, symbol, setup, signal_time):
         reason=f"setup_rank={setup.get('setup_rank', '')}",
         **_metadata_journal_kwargs(metadata),
     )
+    return True

@@ -91,6 +91,8 @@ def fill_pending_paper_order(state, symbol, candle):
     print_recent_fill_activities = _b.print_recent_fill_activities
     _classify_protection = _b._classify_protection
     check_and_protect = _b.check_and_protect
+    get_order_by_client_order_id = _b.get_order_by_client_order_id
+    safety_latch = _b.safety_latch
 
     if EMERGENCY_STOP:
         print("[EMERGENCY STOP ACTIVE]")
@@ -119,6 +121,45 @@ def fill_pending_paper_order(state, symbol, candle):
         )
         del state["pending_orders"][symbol]
         return {"status": "rejected_b_tier_disabled"}
+
+    # ---- Durable generation barrier (P0) --------------------------------
+    # An entry queued before a safety event must never execute after one. The
+    # barrier lives outside this state file, so neither a failed quarantine
+    # write nor deletion of the latch file can make a stale entry executable.
+    # Missing / corrupt / unreadable barrier state blocks execution outright,
+    # and legacy unstamped entries are rejected and quarantined.
+    from state import entry_barrier, paper_state as _paper_state
+    try:
+        _generation = entry_barrier.require_generation()
+    except entry_barrier.GenerationUnavailable as e:
+        print(f"[ENTRY BLOCK] {symbol} generation barrier unavailable: {e}")
+        append_execution_journal(
+            "PENDING_BLOCKED_GENERATION", symbol,
+            direction=pending.get("direction", ""),
+            status="rejected_generation_state", reason=e.status,
+            reason_detail=e.detail,
+        )
+        return {"status": "generation_state_block", "reason": e.status}
+
+    _stamped = pending.get("entry_generation")
+    if _stamped != _generation:
+        print(
+            f"[ENTRY BLOCK] {symbol} pending entry is stale "
+            f"(stamp={str(_stamped)[:8] or 'UNSTAMPED'} current={_generation[:8]}); "
+            f"rejecting and quarantining"
+        )
+        append_execution_journal(
+            "PENDING_REJECTED_STALE_GENERATION", symbol,
+            direction=pending.get("direction", ""),
+            status="rejected_stale_generation",
+            setup_rank=pending.get("setup_rank", ""),
+            reason="stale_entry_generation",
+            reason_detail=f"stamp={_stamped!r} current={_generation}",
+        )
+        _paper_state.quarantine_pending_entries(
+            state, f"stale_entry_generation:{symbol}"
+        )
+        return {"status": "stale_generation_block"}
 
     candle_time = candle["date"]
     signal_time = pending["signal_date"]
@@ -389,9 +430,16 @@ def fill_pending_paper_order(state, symbol, candle):
 
     sig_token = "".join(ch for ch in signal_time if ch.isalnum())
     bar_token = "".join(ch for ch in candle_time if ch.isalnum())
+    # Deterministic, retry-stable entry episode. Two processes that read the
+    # same pending entry on the same bar under the same generation derive the
+    # SAME episode id and the SAME client_order_id; a different signal time,
+    # bar, or generation derives a different one.
+    entry_episode = entry_barrier.entry_episode_id(
+        STRATEGY_VERSION, symbol, direction, signal_time, candle_time, _generation
+    )
     client_order_id = (
         f"{STRATEGY_VERSION}_{symbol}_{direction}_"
-        f"sig{sig_token}_bar{bar_token}"
+        f"sig{sig_token}_bar{bar_token}_g{_generation[:8]}"
     )
 
     if qty * entry_price > buying_power:
@@ -445,6 +493,194 @@ def fill_pending_paper_order(state, symbol, candle):
         f"client_id={client_order_id}"
     )
 
+    def _broker_order_for_episode():
+        """(found, order_or_None) for the deterministic client_order_id.
+
+        Raises nothing: returns found=None when the broker could not be asked,
+        which the caller must treat as UNVERIFIABLE (never as "no order").
+        """
+        try:
+            order = get_order_by_client_order_id(client_order_id)
+            return (order is not None), order
+        except Exception as e:
+            msg = str(e).lower()
+            if "not found" in msg or "404" in msg:
+                return False, None
+            print(f"[ENTRY] {symbol} broker lookup by client_order_id failed: "
+                  f"{type(e).__name__}:{e}")
+            return None, None
+
+    def _reconcile_entry():
+        """Authoritative in-lock duplicate check + WRITE-AHEAD PREPARE.
+
+        Serialization alone does not prevent duplicates: two processes can take
+        the lock one after the other and each submit the same pending entry.
+        This is the mechanism that stops that - the second process observes the
+        first's persisted episode (or its broker order) and returns an
+        idempotent non-submission result. A duplicate-client_order_id rejection
+        from the broker is only a backstop.
+
+        A durable PREPARED record is written BEFORE the broker is called, so a
+        crash between the write and the acknowledgement is always discoverable.
+        """
+        # AUTHORITATIVE generation revalidation, inside the same environment
+        # mutation lock that guards the broker submit. The early check above is
+        # advisory only: ~290 lines of sizing and broker I/O run in between, and
+        # a peer process can engage a critical entry block (which advances the
+        # generation) in that window. Nothing may be PREPARED or submitted
+        # against a generation that has since moved.
+        try:
+            live_generation = entry_barrier.require_generation()
+        except entry_barrier.GenerationUnavailable as e:
+            print(f"[ENTRY BLOCK] {symbol} generation state unavailable inside "
+                  f"the submission lock: {e}")
+            return {"status": "generation_state_block", "reason": e.status,
+                    "episode": entry_episode}
+
+        current_stamp = state["pending_orders"].get(symbol, {}).get(
+            "entry_generation") if symbol in state["pending_orders"] else _stamped
+        if live_generation != _generation or current_stamp != live_generation:
+            print(f"[ENTRY BLOCK] {symbol} generation changed inside the "
+                  f"submission lock (entry={str(_generation)[:8]} "
+                  f"live={live_generation[:8]} stamp={str(current_stamp)[:8]}); "
+                  f"rejecting and quarantining")
+            append_execution_journal(
+                "PENDING_REJECTED_STALE_GENERATION", symbol,
+                direction=direction, status="rejected_stale_generation_in_lock",
+                reason="stale_entry_generation_in_lock",
+                reason_detail=(f"entry={_generation} live={live_generation} "
+                               f"stamp={current_stamp}"),
+            )
+            _paper_state.quarantine_pending_entries(
+                state, f"stale_entry_generation_in_lock:{symbol}")
+            return {"status": "stale_generation_block", "episode": entry_episode}
+
+        # The episode id must have been derived from the SAME generation.
+        expected_episode = entry_barrier.entry_episode_id(
+            STRATEGY_VERSION, symbol, direction, signal_time, candle_time,
+            live_generation)
+        if expected_episode != entry_episode:
+            print(f"[ENTRY BLOCK] {symbol} episode id was derived from a "
+                  f"different generation; refusing to submit")
+            return {"status": "stale_generation_block", "episode": entry_episode}
+
+        recorded = entry_barrier.episode_status(entry_episode)
+
+        if recorded == entry_barrier.LEDGER_UNREADABLE:
+            # RISK_INCREASING_ENTRY + unprovable non-duplication == block. This
+            # is deliberately NOT reported as "already submitted".
+            print(f"[ENTRY BLOCK] {symbol} episode ledger unreadable; cannot "
+                  f"prove this entry is not a duplicate")
+            return {"status": "ledger_unreadable_block", "episode": entry_episode}
+
+        if recorded in entry_barrier.RESOLVED_STATES:
+            print(f"[ENTRY IDEMPOTENT] {symbol} episode {entry_episode} already "
+                  f"{recorded}; not submitting again")
+            return {"status": "already_submitted", "episode": entry_episode,
+                    "episode_status": recorded, "client_order_id": client_order_id}
+
+        if recorded in entry_barrier.IN_FLIGHT_STATES:
+            # A previous attempt (possibly a crashed one) already reached at
+            # least PREPARED. Reconcile against the broker; never resubmit blind.
+            found, _order = _broker_order_for_episode()
+            if found is True:
+                entry_barrier.record_episode(
+                    entry_episode, entry_barrier.STATE_SUBMITTED_VERIFIED,
+                    symbol=symbol, client_order_id=client_order_id,
+                    recovered="restart_reconciliation")
+                print(f"[ENTRY IDEMPOTENT] {symbol} episode {entry_episode} was "
+                      f"{recorded}; broker confirms the order exists - recovered "
+                      f"without resubmitting")
+                return {"status": "recovered_existing_order",
+                        "episode": entry_episode, "client_order_id": client_order_id}
+            if found is None:
+                _fail_unknown("broker unreadable while reconciling "
+                              f"{recorded} episode")
+                return {"status": entry_barrier.STATE_OUTCOME_UNKNOWN,
+                        "episode": entry_episode}
+            # found is False: PREPARED but the order never reached the broker.
+            print(f"[ENTRY] {symbol} episode {entry_episode} was {recorded} but "
+                  f"no broker order exists; safe to submit exactly once")
+
+        try:
+            if get_open_position(symbol) is not None:
+                print(f"[ENTRY IDEMPOTENT] {symbol} broker already holds a "
+                      f"position; not submitting a new entry")
+                return {"status": "already_positioned", "episode": entry_episode}
+            if get_open_orders(symbol):
+                print(f"[ENTRY IDEMPOTENT] {symbol} broker already has a working "
+                      f"order; not submitting a new entry")
+                return {"status": "already_working", "episode": entry_episode}
+        except Exception as e:
+            # Fail closed: unverifiable broker state is never a licence to add risk.
+            print(f"[ENTRY BLOCK] {symbol} entry reconciliation failed: "
+                  f"{type(e).__name__}:{e}")
+            return {"status": "reconcile_failed",
+                    "reason": f"{type(e).__name__}:{e}"}
+
+        # WRITE-AHEAD: durable PREPARED before the broker is touched.
+        if not entry_barrier.record_episode(
+                entry_episode, entry_barrier.STATE_PREPARED, symbol=symbol,
+                client_order_id=client_order_id):
+            print(f"[ENTRY BLOCK] {symbol} could not persist PREPARED; refusing "
+                  f"to submit an entry whose outcome could not be recorded")
+            return {"status": "prepare_persist_failed", "episode": entry_episode}
+        return None
+
+    def _fail_unknown(detail):
+        """Unverifiable submission outcome -> THE shared critical entry block."""
+        entry_barrier.record_episode(
+            entry_episode, entry_barrier.STATE_OUTCOME_UNKNOWN, symbol=symbol,
+            client_order_id=client_order_id, detail=str(detail))
+        print(f"[CRITICAL] {symbol} SUBMISSION_OUTCOME_UNKNOWN: {detail}")
+        block = safety_latch.critical_entry_block(
+            symbol, entry_barrier.STATE_OUTCOME_UNKNOWN,
+            f"{client_order_id}: {detail}", state=state)
+        append_execution_journal(
+            "SUBMISSION_OUTCOME_UNKNOWN", symbol, direction=direction,
+            status=entry_barrier.STATE_OUTCOME_UNKNOWN, qty=qty,
+            client_order_id=client_order_id,
+            reason="entry_submission_outcome_unverifiable", reason_detail=str(detail),
+        )
+        return block
+
+    def _persist_submitted(result):
+        """Post-submit durable transition. Runs holding the mutation lock.
+
+        A persistence failure here is NOT an ordinary success with a warning:
+        we go back to the broker by deterministic client_order_id and either
+        recover the state or record SUBMISSION_OUTCOME_UNKNOWN and latch.
+        """
+        broker_id = getattr(result, "id", None)
+        if entry_barrier.record_episode(
+                entry_episode, entry_barrier.STATE_BROKER_SUBMITTED, symbol=symbol,
+                client_order_id=client_order_id, broker_order_id=broker_id or ""):
+            entry_barrier.record_episode(
+                entry_episode, entry_barrier.STATE_CONSUMED, symbol=symbol,
+                client_order_id=client_order_id, broker_order_id=broker_id or "")
+            return
+
+        print(f"[CRITICAL] {symbol} post-submit persistence FAILED; verifying "
+              f"the submission against the broker by client_order_id")
+        found, _order = _broker_order_for_episode()
+        if found is True:
+            if entry_barrier.record_episode(
+                    entry_episode, entry_barrier.STATE_SUBMITTED_VERIFIED,
+                    symbol=symbol, client_order_id=client_order_id,
+                    recovered="post_submit_persist_retry"):
+                print(f"[ENTRY] {symbol} recovered: broker confirms the order "
+                      f"and the state was persisted on retry")
+                return
+            _fail_unknown("broker confirmed the order but the local state could "
+                          "not be persisted")
+            return
+        if found is None:
+            _fail_unknown("post-submit persistence failed and the broker could "
+                          "not be queried by client_order_id")
+            return
+        _fail_unknown("post-submit persistence failed and the broker reports no "
+                      "such order")
+
     try:
         order = submit_alpaca_bracket_order(
             symbol=symbol,
@@ -453,7 +689,21 @@ def fill_pending_paper_order(state, symbol, candle):
             tp_price=tp_price,
             sl_price=sl_price,
             client_order_id=client_order_id,
+            guard={"reconcile": _reconcile_entry, "on_success": _persist_submitted},
         )
+        if isinstance(order, dict):
+            # Idempotent non-submission from the in-lock reconciliation.
+            if symbol in state["pending_orders"]:
+                del state["pending_orders"][symbol]
+            append_execution_journal(
+                "ENTRY_IDEMPOTENT_SKIP", symbol, direction=direction,
+                status=order.get("status", "skipped"), qty=qty,
+                client_order_id=client_order_id,
+                reason="entry_episode_already_resolved",
+                reason_detail=f"episode={entry_episode} {order}",
+            )
+            return {"status": order.get("status", "already_submitted"),
+                    "symbol": symbol, "episode": entry_episode}
         if order is None or getattr(order, "id", None) is None:
             print(f"[BRACKET FALLBACK BLOCKED] {symbol} reason=parent_id_missing")
             append_execution_journal(
@@ -650,10 +900,33 @@ def fill_pending_paper_order(state, symbol, candle):
     # few times to absorb broker eventual-consistency before declaring the
     # position unprotected. recover/flatten is delegated to the existing,
     # already-tested check_and_protect.
+    # FAIL-CLOSED. A parent that may have filled leaves a live position; an
+    # unverifiable protection state is NOT a normal "submitted" success. Broker
+    # read failure, a residual UNKNOWN classification, a raised recovery, or a
+    # CRITICAL_UNRESOLVED verdict all latch and return a critical result.
+    def _critical(reason, detail):
+        print(f"[CRITICAL] {symbol} bracket post-fill protection unresolved "
+              f"({reason}: {detail})")
+        # THE shared critical entry block: latch + generation invalidation +
+        # pending quarantine + journaling. Never a bare latch engage.
+        block = safety_latch.critical_entry_block(
+            symbol, "critical_protection_unresolved",
+            f"bracket_post_fill:{reason}:{detail}", state=state)
+        append_execution_journal(
+            "CRITICAL_PROTECTION_UNRESOLVED", symbol, direction=direction,
+            status="critical_protection_unresolved", qty=qty,
+            client_order_id=client_order_id, alpaca_order_id=parent_order_id,
+            reason=reason, reason_detail=str(detail),
+        )
+        return {"status": "critical_protection_unresolved", "symbol": symbol,
+                "direction": direction, "qty": qty, "reason": reason,
+                "detail": str(detail), "client_order_id": client_order_id,
+                "alpaca_order_id": parent_order_id, "critical_block": block}
+
+    verify_pos = None
+    verify_orders = []
+    prot = "UNKNOWN"
     try:
-        verify_pos = None
-        verify_orders = []
-        prot = "UNKNOWN"
         for _vattempt in range(1, 4):
             verify_pos = get_open_position(symbol)
             if verify_pos is None:
@@ -670,19 +943,55 @@ def fill_pending_paper_order(state, symbol, candle):
                 break
             if _vattempt < 3:
                 time.sleep(1)
-        if verify_pos is not None:
-            print(f"[BRACKET PROTECTION VERIFY] {symbol} classification={prot}")
-            if prot in {"UNPROTECTED", "UNDERPROTECTED"}:
-                print(
-                    f"[BRACKET PROTECTION VERIFY] {symbol} {prot} after fill; "
-                    f"running recovery (attach stop or flatten)"
-                )
-                check_and_protect(symbol, verify_pos, verify_orders, set())
     except Exception as e:
-        print(f"[BRACKET PROTECTION VERIFY ERROR] {symbol}: {type(e).__name__}:{e}")
+        # Broker position/order state is UNREADABLE. Do NOT blindly flatten a
+        # position we cannot see - latch and fail closed.
+        return _critical("broker_state_unreadable", f"{type(e).__name__}:{e}")
+
+    if verify_pos is None:
+        print(f"[BRACKET PROTECTION VERIFY] {symbol} no position after fill")
+        return {"status": "submitted_pending_no_position", "symbol": symbol,
+                "direction": direction, "qty": qty, "tp": tp_price,
+                "sl": sl_price, "client_order_id": client_order_id,
+                "alpaca_order_id": parent_order_id, "tp_order_id": tp_order_id,
+                "sl_order_id": sl_order_id, "order_class": "bracket"}
+
+    print(f"[BRACKET PROTECTION VERIFY] {symbol} classification={prot}")
+
+    if prot in {"UNPROTECTED", "UNDERPROTECTED"}:
+        print(f"[BRACKET PROTECTION VERIFY] {symbol} {prot} after fill; "
+              f"running the verified terminal-state resolver")
+        try:
+            check_and_protect(symbol, verify_pos, verify_orders, set(), state=state)
+        except Exception as e:
+            return _critical("recovery_raised", f"{type(e).__name__}:{e}")
+        try:
+            post_pos = get_open_position(symbol)
+            post_orders = get_orders_for_protection(symbol) if post_pos else []
+        except Exception as e:
+            return _critical("post_recovery_state_unreadable",
+                             f"{type(e).__name__}:{e}")
+        if post_pos is None:
+            return {"status": "flat_verified", "symbol": symbol,
+                    "direction": direction, "qty": qty,
+                    "client_order_id": client_order_id,
+                    "alpaca_order_id": parent_order_id}
+        try:
+            post_qty = abs(float(getattr(post_pos, "qty", 0) or 0))
+        except (TypeError, ValueError):
+            post_qty = 0.0
+        prot = _classify_protection(post_orders, position_qty=post_qty)
+        if prot not in {"FULLY_PROTECTED", "STOP_ONLY_PROTECTED"}:
+            return _critical("protection_unverified_after_recovery",
+                             f"classification={prot}")
+    elif prot not in {"FULLY_PROTECTED", "STOP_ONLY_PROTECTED"}:
+        # UNKNOWN (or any future classification) must never fall through.
+        return _critical("unknown_protection_classification",
+                         f"classification={prot}")
 
     return {
-        "status": "submitted",
+        "status": "submitted_protected",
+        "protection": prot,
         "symbol": symbol,
         "direction": direction,
         "qty": qty,

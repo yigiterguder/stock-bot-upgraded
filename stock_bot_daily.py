@@ -72,7 +72,43 @@ def has_open_order(symbol):
     return len(orders) > 0
 
 
+# ================ P0 PHASE 1 FREEZE ================
+# This bot has its own order-submission and pending-entry machinery that does
+# NOT route through the shared safety boundary (broker identity, account lock,
+# order-intent authorization, safety latch). Until Phase 2 integrates it, every
+# risk-increasing capability here is refused AT RUNTIME - not by config, not by
+# a comment, and not by ALPACA_PAPER. Read-only analysis / backtest paths are
+# unaffected because they never call these functions.
+PHASE1_ENTRY_FREEZE = True
+_FREEZE_REASON = (
+    "stock_bot_daily is FROZEN (P0 Phase 1): it does not route through the "
+    "shared broker-identity / account-lock / order-intent / safety-latch "
+    "boundary. Entry submission and pending-entry handling are refused until "
+    "Phase 2 integration."
+)
+
+
+class DailyBotFrozen(RuntimeError):
+    """Raised whenever the frozen daily bot attempts a risk-increasing action."""
+
+
+def _refuse_frozen(action):
+    """Explicit, logged, journaled, fail-closed refusal."""
+    print(f"[DAILY FREEZE] {action} REFUSED: {_FREEZE_REASON}")
+    try:
+        from state.journal import append_execution_journal
+        append_execution_journal(
+            "DAILY_BOT_FROZEN", "", status="refused_phase1_freeze",
+            reason="daily_bot_phase1_freeze", reason_detail=f"{action}: {_FREEZE_REASON}",
+        )
+    except Exception as e:
+        print(f"[JOURNAL WARN] DAILY_BOT_FROZEN: {type(e).__name__}:{e}")
+    raise DailyBotFrozen(f"{action}: {_FREEZE_REASON}")
+
+
 def submit_alpaca_bracket_order(symbol, side, qty, tp_price, sl_price, client_order_id):
+    if PHASE1_ENTRY_FREEZE:
+        _refuse_frozen(f"bracket order {symbol} {side} qty={qty}")
     req = MarketOrderRequest(
         symbol=symbol,
         qty=qty,
@@ -1356,6 +1392,8 @@ def save_paper_trade_state(state):
 
 
 def queue_pending_paper_order(state, symbol, setup, signal_date):
+    if PHASE1_ENTRY_FREEZE:
+        _refuse_frozen(f"queue pending entry {symbol} {setup.get('direction', '')}")
     state["pending_orders"][symbol] = {
         "direction": setup["direction"],
         "signal_date": signal_date,
@@ -1369,6 +1407,8 @@ def fill_pending_paper_order(state, symbol, candle):
     pending = state["pending_orders"].get(symbol)
     if pending is None:
         return None
+    if PHASE1_ENTRY_FREEZE:
+        _refuse_frozen(f"execute pending entry {symbol} {pending.get('direction', '')}")
 
     candle_date = candle["date"]
     signal_date = pending["signal_date"]

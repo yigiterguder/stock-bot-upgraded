@@ -13,11 +13,25 @@ Drives the four extracted order-submission functions with a FAKE TradingClient
 Also checks the re-export identity (stock_bot_1h.X is execution.orders.X) so all
 existing call sites keep resolving through the shim.
 
+  5) (P0 Phase 1) a market order with NO declared intent is UNKNOWN and is
+     REFUSED at the submission boundary; an explicitly-classified one submits.
+
+Also checks the re-export identity (stock_bot_1h.X is execution.orders.X) so all
+existing call sites keep resolving through the shim.
+
 Run:  python verify_orders_extraction.py    (exit 0 = all pass)
 """
+import os
 import sys
+import tempfile
+
+# P0 Phase 1: keep this verifier's safety latch + broker lock inside a temp dir
+# so it never reads or writes the real runtime state. Set before the imports
+# below resolve any path.
+os.environ["STOCK_BOT_STATE_DIR"] = tempfile.mkdtemp(prefix="verify_orders_")
 
 import stock_bot_1h as b
+from execution import broker_guard as bg
 from execution import orders as o
 
 results = []
@@ -42,6 +56,11 @@ class FakeTradingClient:
     def submit_order(self, order_data=None):
         self.submitted.append(order_data)
         return FakeOrder()
+
+    def get_account(self):
+        # P0 Phase 1: the submission boundary resolves broker identity from the
+        # account API. Fake it so no network / credential is ever needed.
+        return type("_Acct", (), {"account_number": "PA-VERIFY-0001"})()
 
 
 class FakePosition:
@@ -111,7 +130,20 @@ try:
     # ===== allowed path (paper endpoint) so 2-4 can exercise real submits =====
     _set_gate(paper=True, go_live=False, mode="paper")
     fc = _install_fake_client()
-    parent = o.submit_alpaca_market_order("AAPL", "BUY", 3, "coid-ok")
+    # P0 Phase 1: an unclassified market order is UNKNOWN -> refused, and must
+    # never reach the broker. Omitting the intent can never permit submission.
+    _unknown_blocked = False
+    try:
+        o.submit_alpaca_market_order("AAPL", "BUY", 3, "coid-unknown")
+    except bg.OrderBlocked:
+        _unknown_blocked = True
+    record("5a. market order with NO intent is refused (UNKNOWN fails closed)",
+           _unknown_blocked)
+    record("5b. the unclassified market order never reached the broker",
+           fc.submitted == [], f"submitted={len(fc.submitted)}")
+
+    parent = o.submit_alpaca_market_order("AAPL", "BUY", 3, "coid-ok",
+                                          intent=bg.RISK_REDUCING_EXIT)
     ok_market = (len(fc.submitted) == 1
                  and getattr(fc.submitted[0], "symbol", None) == "AAPL"
                  and float(getattr(fc.submitted[0], "qty", 0)) == 3

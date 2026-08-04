@@ -63,6 +63,10 @@ EXECUTION_AUTHORITATIVE = {
 AUDIT_HISTORY = {
     "last_client_order_id",       # last submitted coid per symbol (reference)
     "last_safety_stop_order_id",  # last safety stop id per symbol (reference)
+    # P0 Phase 1: pending entries removed from executable state when the safety
+    # latch engaged. Deliberately AUDIT, not execution-authoritative - nothing
+    # reads it to decide an action, and it must never become executable again.
+    "quarantined_orders",
 }
 # Present-on-disk but not in the live schema and unreferenced by code: legacy
 # residue we tolerate (it is inert) but never treat as authoritative.

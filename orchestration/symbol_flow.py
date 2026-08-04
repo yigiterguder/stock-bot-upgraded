@@ -62,7 +62,9 @@ def prescan_symbol(state, symbol, recovered_this_run):
     # orders) and re-attach TP/SL or flatten. Runs after the
     # position/order fetch and before signal evaluation, exactly where
     # downstream logic begins to assume the broker state is consistent.
-    pos, ords = check_and_protect(symbol, pos, ords, recovered_this_run)
+    # `state` is threaded in so that a CRITICAL_UNRESOLVED latch can quarantine
+    # this run's pending entries in the same step that engages the latch.
+    pos, ords = check_and_protect(symbol, pos, ords, recovered_this_run, state=state)
     manage_stop_only_take_profit(symbol, pos, ords, state=state)
 
     candles = fetch_candles(symbol)

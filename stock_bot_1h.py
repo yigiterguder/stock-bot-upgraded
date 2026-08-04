@@ -24,6 +24,12 @@ import time
 import datetime
 import live_gates  # pure, broker-free gate + trading-mode engine (config-driven)
 import signal_status as signal_status_mod  # pure final-decision classifier for latest_signal
+# Runtime safety latch: fail-closed, persistent block on NEW entries, engaged by
+# execution/protection.py when a position's protection/flat state could not be
+# verified. Import-safe (stdlib only, no broker SDK, no credentials, no network).
+from execution import safety_latch
+# Durable entry-generation barrier + submission-episode ledger (P0). Import-safe.
+from state import entry_barrier
 
 
 # Alpaca SDK class names this module constructs at runtime or re-exposes for
@@ -156,6 +162,28 @@ def assert_order_allowed(action):
         )
 
 
+# P0-A: fill_pending_paper_order's terminal outcomes that mean "a real broker
+# entry order was submitted this run". `flat_verified` and
+# `critical_protection_unresolved` are deliberately excluded - the first left no
+# position, the second is latched and unverified.
+ENTRY_SUBMITTED_STATUSES = frozenset({
+    "submitted_protected",            # broker-verified protective coverage
+    "submitted_pending_no_position",  # parent accepted, no position yet
+})
+
+
+def get_order_by_client_order_id(client_order_id):
+    """Look up a broker order by its deterministic client_order_id.
+
+    The write-ahead entry state machine uses this to answer "did my submission
+    actually reach the broker?" after a local persistence failure or a crash,
+    so a duplicate is never submitted and an unverifiable outcome is never
+    reported as success. Raises on a broker/transport error - the caller must
+    treat that as UNVERIFIABLE, never as "no order exists".
+    """
+    return get_trading_client().get_order_by_client_id(str(client_order_id))
+
+
 def load_live_readiness_stats(path=LIVE_READINESS_FILE):
     """Load the analyzer-produced readiness stats, or None if unavailable."""
     try:
@@ -261,11 +289,19 @@ def evaluate_live_readiness(stats, now=None):
     return (len(reasons) == 0), reasons
 
 
-def live_entries_allowed(now=None, account_state=None):
+def live_entries_allowed(now=None, account_state=None, latch_path=None):
     """(ok, reasons) for whether a NEW live entry may be submitted now.
 
-    Paper accounts (ALPACA_PAPER=True) are always allowed (paper endpoint).
-    For a real-money account, ALL of the following must hold (fail closed):
+    The runtime safety latch is checked FIRST, ahead of the paper
+    short-circuit: when execution/protection.py could not verify that a
+    position is either protected or flat (CRITICAL_UNRESOLVED), no new entry
+    may be opened in ANY mode - paper included - until an operator clears the
+    latch. Protective stops, flatten, and every exit path deliberately do not
+    consult it, so a latched run can still close what it holds.
+
+    Paper accounts (ALPACA_PAPER=True) are otherwise always allowed (paper
+    endpoint). For a real-money account, ALL of the following must hold (fail
+    closed):
       - the trading mode permits real orders (micro_live | live),
       - the master GO_LIVE switch is True,
       - the strict readiness gate passes (metrics + per-symbol + per-rank),
@@ -275,7 +311,13 @@ def live_entries_allowed(now=None, account_state=None):
     `account_state` is the runtime dict consumed by
     live_gates.evaluate_account_state_gate; when not supplied the required
     state flags are unknown and the account-state gate fails closed.
+
+    `latch_path` overrides the runtime-latch file location (tests only).
     """
+    latch_reasons = safety_latch.entry_block_reasons(path=latch_path)
+    if latch_reasons:
+        return False, latch_reasons
+
     if ALPACA_PAPER:
         return True, []
 
@@ -2801,6 +2843,14 @@ def main():
     #     path until they go flat. They MUST NOT receive new entries.
     state = load_paper_trade_state()
 
+    # P0: establish the durable entry-generation barrier on a clean install.
+    # This is the ONLY initialization path; it holds the environment-wide
+    # mutation lock, refuses to run over damaged state, and treats every
+    # pre-barrier pending entry as stale and non-executable. A generation file
+    # that disappears AFTER initialization is a critical condition, never a
+    # second bootstrap (a durable marker distinguishes the two).
+    entry_barrier.bootstrap(state)
+
     symbols_with_open_alpaca_positions = set()
     try:
         for p in get_trading_client().get_all_positions():
@@ -3254,7 +3304,12 @@ def main():
             if submitted is not None and submitted.get("status") == "rejected_pending_too_old":
                 slots_used = max(0, slots_used - 1)
 
-            if submitted is not None and submitted.get("status") == "submitted":
+            # P0-A: the bracket entry path now returns an explicit post-fill
+            # verification outcome instead of a bare "submitted". Only the
+            # BROKER-VERIFIED outcomes count as a submitted order here;
+            # critical_protection_unresolved deliberately does NOT, so a
+            # latched, unverified fill is never reported as a normal trade.
+            if submitted is not None and submitted.get("status") in ENTRY_SUBMITTED_STATUSES:
                 order_submitted_this_run = True
                 print(f"[ALPACA POST-SUBMIT] re-reading state for {symbol}")
                 alpaca_position = get_open_position(symbol)

@@ -15,7 +15,13 @@ Also checks the re-export identity so the bot's call sites keep resolving.
 
 Run:  python verify_protection_extraction.py    (exit 0 = all pass)
 """
+import os
 import sys
+import tempfile
+
+# P0 Phase 1: keep this verifier's safety latch + broker lock files inside a
+# temp dir so it never creates anything under the real runtime state dir.
+os.environ["STOCK_BOT_STATE_DIR"] = tempfile.mkdtemp(prefix="verify_protection_")
 
 import stock_bot_1h as b
 from execution import protection as prot
