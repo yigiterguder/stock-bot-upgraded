@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 
+from gui_backend.analytics_reader import AnalyticsReader
 from gui_backend.process_manager import (
     ProcessManager, ProcessManagerError, redact,
 )
@@ -33,10 +34,13 @@ class DesktopApi:
     """Bridge object handed to ``webview.create_window(js_api=...)``."""
 
     def __init__(self, project_root, process_manager=None, status_reader=None,
-                 startfile=None):
+                 startfile=None, analytics_reader=None):
         self.project_root = Path(project_root).resolve()
         self.processes = process_manager or ProcessManager(self.project_root)
         self.status = status_reader or StatusReader(self.project_root)
+        # Read-only report reader. Opens report files and nothing else: it never
+        # imports the engine, contacts the broker, or runs run_analysis.py.
+        self.analytics = analytics_reader or AnalyticsReader(self.project_root)
         self._startfile = startfile
         self._last_task_result = {}
         # None == never verified this session. The Run button stays disabled
@@ -132,6 +136,14 @@ class DesktopApi:
     def get_config(self):
         """Read-only configuration panel payload."""
         return self.status.read_config()
+
+    def get_analytics_status(self):
+        """Analytics + live-readiness report status. LOCAL FILE READS ONLY.
+
+        Never runs run_analysis.py, never contacts the broker, never writes or
+        repairs a report, and never touches a runtime artifact. Safe to poll.
+        """
+        return self.analytics.get_analytics_status()
 
     def test_authentication(self, client_factory=None):
         """Paper-only probe: auth + account + positions + orders.

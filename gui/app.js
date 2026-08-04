@@ -373,6 +373,205 @@
     }
   }
 
+  // ---- analytics & live readiness -----------------------------------------
+  // Every value below comes from the backend payload. No threshold, target or
+  // verdict is computed, assumed or hardcoded here: READY is displayed only
+  // when the authoritative report says so, and LIVE BLOCKED is the default.
+  function fmtNum(value, digits) {
+    if (value === null || value === undefined || isUnknown(value)) { return UNKNOWN; }
+    const n = Number(value);
+    if (!isFinite(n)) { return UNKNOWN; }
+    return n.toFixed(digits);
+  }
+
+  function fmtMoney(value) {
+    if (value === null || value === undefined || isUnknown(value)) { return UNKNOWN; }
+    const n = Number(value);
+    if (!isFinite(n)) { return UNKNOWN; }
+    return (n > 0 ? "+$" : (n < 0 ? "-$" : "$")) + Math.abs(n).toFixed(2);
+  }
+
+  function fmtPct(value) {
+    if (value === null || value === undefined || isUnknown(value)) { return UNKNOWN; }
+    const n = Number(value);
+    if (!isFinite(n)) { return UNKNOWN; }
+    return (n * 100).toFixed(1) + "%";
+  }
+
+  function fmtAge(seconds) {
+    if (seconds === null || seconds === undefined) { return UNKNOWN; }
+    const n = Number(seconds);
+    if (!isFinite(n)) { return UNKNOWN; }
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    return h > 0 ? (h + "h " + m + "m old") : (m + "m old");
+  }
+
+  // Only a number that is genuinely absent renders UNKNOWN; an explicit 0 is a
+  // real value and is shown as 0.
+  function tileNum(id, value, digits, kind) {
+    const text = fmtNum(value, digits);
+    tile(id, text, text === UNKNOWN ? "unknown" : (kind || "ok"));
+  }
+
+  function renderAnalytics(a) {
+    if (!a) { return; }
+
+    // ---- verdict. LIVE BLOCKED is the safe default.
+    const box = $("analyticsVerdict");
+    const label = box.querySelector(".verdict__label");
+    const note = $("analyticsVerdictNote");
+    const status = String(a.status || UNKNOWN).toUpperCase();
+    const verdict = String(a.verdict || UNKNOWN).toUpperCase();
+
+    let text = "LIVE BLOCKED";
+    let kind = "blocked";
+    let noteText = "";
+    if (status === "MISSING" || status === "MALFORMED") {
+      text = "REPORT UNAVAILABLE";
+      kind = "unavailable";
+      noteText = "no usable readiness report - treated as blocked";
+    } else if (a.is_stale === true || status === "STALE") {
+      text = "REPORT STALE";
+      kind = "stale";
+      noteText = "values below are historical; re-run analysis to refresh";
+    } else if (verdict === "READY_FOR_REVIEW") {
+      text = "READY FOR HUMAN REVIEW";
+      kind = "review";
+      noteText = "gates cleared in the report - human review required; "
+               + "this panel grants no live-trading capability";
+    } else if (verdict === "LIVE_BLOCKED") {
+      noteText = "the readiness report blocks live trading";
+    } else {
+      text = "REPORT UNAVAILABLE";
+      kind = "unavailable";
+      noteText = "the report states no recognisable verdict - treated as blocked";
+    }
+    label.textContent = text;
+    note.textContent = noteText;
+    box.className = "verdict verdict--" + kind;
+
+    // ---- freshness marker
+    const pill = $("analyticsFreshness");
+    if (a.is_stale === true) {
+      pill.classList.remove("hidden");
+      pill.className = "pill pill--alert";
+      pill.textContent = "STALE";
+    } else if (a.is_stale === null || a.is_stale === undefined) {
+      pill.classList.remove("hidden");
+      pill.className = "pill pill--readonly";
+      pill.textContent = "FRESHNESS UNKNOWN";
+    } else {
+      pill.classList.add("hidden");
+      pill.textContent = "";
+    }
+    $("analyticsAge").textContent = fmtAge(a.age_seconds);
+
+    // ---- trade progress. Target comes from the backend payload only.
+    const achieved = a.r_eligible_trades;
+    const target = a.target_trades;
+    const haveBoth = typeof achieved === "number" && typeof target === "number"
+                     && target > 0;
+    $("progressLabel").textContent = "R-valid trades: "
+      + (typeof achieved === "number" ? achieved : UNKNOWN)
+      + " / " + (typeof target === "number" ? target : UNKNOWN);
+    $("progressRemaining").textContent = "remaining: "
+      + (typeof a.remaining_trades === "number" ? a.remaining_trades : UNKNOWN);
+    $("progressBar").style.width = haveBoth
+      ? Math.max(0, Math.min(100, (achieved / target) * 100)) + "%"
+      : "0%";
+
+    // ---- headline metrics
+    const pnl = fmtMoney(a.net_pnl);
+    tile("tileNetPnl", pnl, pnl === UNKNOWN ? "unknown"
+         : (Number(a.net_pnl) > 0 ? "ok" : (Number(a.net_pnl) < 0 ? "bad" : "ok")));
+    tileNum("tileExpectancy", a.expectancy_r, 4,
+            Number(a.expectancy_r) > 0 ? "ok" : "bad");
+    tileNum("tileProfitFactor", a.profit_factor, 4,
+            Number(a.profit_factor) >= 1 ? "ok" : "bad");
+    const wr = fmtPct(a.win_rate);
+    tile("tileWinRate", wr, wr === UNKNOWN ? "unknown" : "warn");
+    const dd = fmtMoney(a.max_drawdown);
+    tile("tileMaxDd", dd, dd === UNKNOWN ? "unknown" : "bad");
+    const ddp = fmtNum(a.max_drawdown_pct, 2);
+    tile("tileMaxDdPct", ddp === UNKNOWN ? UNKNOWN : ddp + "%",
+         ddp === UNKNOWN ? "unknown" : "bad");
+
+    // ---- meta rows, each paired with its authoritative target
+    const rows = [
+      ["report status", status, status === "OK" ? "v-ok" : "v-bad"],
+      ["generated at", a.generated_at || UNKNOWN],
+      ["report age", fmtAge(a.age_seconds)],
+      ["stale after", typeof a.stale_after_hours === "number"
+        ? a.stale_after_hours + "h" : UNKNOWN],
+      ["scope", a.scope || UNKNOWN],
+      ["trades (scope)", typeof a.trades === "number" ? a.trades : UNKNOWN],
+      ["excluded trades", typeof a.excluded_trades === "number"
+        ? a.excluded_trades : UNKNOWN],
+      ["wins / losses",
+        (typeof a.wins === "number" ? a.wins : UNKNOWN) + " / "
+        + (typeof a.losses === "number" ? a.losses : UNKNOWN)],
+      ["target trades", typeof a.target_trades === "number"
+        ? a.target_trades : UNKNOWN],
+      ["target expectancy R", fmtNum(a.target_expectancy_r, 2)],
+      ["target profit factor", fmtNum(a.target_profit_factor, 2)],
+      ["max drawdown limit", fmtNum(a.target_max_drawdown_pct, 2) === UNKNOWN
+        ? UNKNOWN : fmtNum(a.target_max_drawdown_pct, 2) + "%"],
+      ["max consecutive losses", typeof a.max_consecutive_losses === "number"
+        ? a.max_consecutive_losses : UNKNOWN],
+      ["pnl / drawdown scope", a.net_pnl_scope || a.max_drawdown_scope || UNKNOWN]
+    ];
+    renderKV($("analyticsMeta"), rows);
+
+    // ---- gates. An absent list must never read as "all passed".
+    renderGateList($("failedGates"), $("gatesCount"), a.failed_gates,
+                   a.failed_gates_available, "g-fail",
+                   "no failed gates reported");
+    renderGateList($("passedGates"), $("passedGatesCount"), a.passed_gates,
+                   a.passed_gates_available, "",
+                   "the report does not enumerate passed gates");
+
+    const warn = $("analyticsWarnings");
+    const warnings = a.warnings || [];
+    if (warnings.length) {
+      warn.classList.remove("hidden");
+      warn.textContent = "Report warnings: " + warnings.join(" | ");
+    } else {
+      warn.classList.add("hidden");
+      warn.textContent = "";
+    }
+  }
+
+  function renderGateList(listEl, countEl, items, available, cls, emptyNote) {
+    listEl.innerHTML = "";
+    if (available !== true) {
+      // Not reported. Say UNKNOWN - never imply everything passed.
+      countEl.textContent = UNKNOWN;
+      const li = document.createElement("li");
+      li.className = "g-none";
+      li.textContent = UNKNOWN + " - " + emptyNote;
+      listEl.appendChild(li);
+      return;
+    }
+    const list = items || [];
+    countEl.textContent = String(list.length);
+    if (!list.length) {
+      const li = document.createElement("li");
+      li.className = "g-none";
+      li.textContent = emptyNote;
+      listEl.appendChild(li);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    list.forEach(function (item) {
+      const li = document.createElement("li");
+      if (cls) { li.className = cls; }
+      li.textContent = String(item);
+      frag.appendChild(li);
+    });
+    listEl.appendChild(frag);
+  }
+
   // ---- advanced diagnostics ------------------------------------------------
   function renderPaths(info) {
     if (!info) { return; }
@@ -544,6 +743,9 @@
       renderHeader(status);
       maybeRenderConfig(status.config);
       renderSafety(status.safety);
+      // Local report read folded into the EXISTING poll cycle - no extra timer
+      // and no change to the polling interval.
+      renderAnalytics(await a.get_analytics_status());
     } catch (e) {
       setFooter("poll error: " + e);
     }
@@ -559,6 +761,7 @@
     renderConfig(status.config);
     renderSafety(status.safety);
     renderPaths(status.paths);
+    renderAnalytics(await a.get_analytics_status());
     setFooter("updated " + (status.server_time || ""));
   }
 
@@ -637,6 +840,16 @@
     $("console").innerHTML = "";
     updateConsoleCount();
     setFooter("visible output cleared (no log file or backend buffer changed)");
+  });
+
+  // Re-reads the existing report files through the read-only API and nothing
+  // else. It never runs analysis, tests, verifiers, the bot or the broker, and
+  // it alters no file.
+  $("btnRefreshAnalytics").addEventListener("click", async function () {
+    setFooter("re-reading analytics reports...");
+    const res = await api().get_analytics_status();
+    renderAnalytics(res);
+    setFooter("analytics reports re-read (" + String(res.status) + ")");
   });
 
   $("consoleFilter").addEventListener("input", function (e) {

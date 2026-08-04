@@ -273,6 +273,79 @@ html, body {
 .tile--bad     .tile__v { color: #ffa198; }
 .tile--unknown .tile__v { color: var(--muted); }
 
+/* ---- analytics & live readiness ---------------------------------------- */
+/* LIVE BLOCKED is the default, loudest presentation. READY is deliberately
+   quieter: clearing the gates authorises a human review, never an auto-go. */
+.verdict {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 2px solid var(--red);
+  border-left-width: 8px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--red-dim), transparent 72%);
+}
+.verdict__label {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  color: #ffa198;
+}
+.verdict__note { font-size: 11px; color: var(--muted); }
+.verdict--blocked { border-color: var(--red); }
+.verdict--stale {
+  border-color: var(--amber);
+  background: linear-gradient(90deg, var(--amber-dim), transparent 72%);
+}
+.verdict--stale .verdict__label { color: #e3b341; }
+.verdict--unavailable {
+  border-color: var(--muted);
+  background: linear-gradient(90deg, #1b232c, transparent 72%);
+}
+.verdict--unavailable .verdict__label { color: var(--muted); }
+.verdict--review {
+  border-color: var(--green);
+  background: linear-gradient(90deg, var(--green-dim), transparent 72%);
+}
+.verdict--review .verdict__label { color: #6ee787; }
+
+.progress { margin-bottom: 8px; }
+.progress__head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+.progress__track {
+  height: 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.progress__bar { height: 100%; width: 0; background: var(--blue); }
+
+.tiles--analytics { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 8px; }
+
+.gates { margin-top: 8px; }
+.gates__head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .09em;
+  color: var(--muted);
+}
+.gates__list {
+  margin: 0;
+  padding-left: 16px;
+  max-height: 132px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+.gates__list li { margin-bottom: 2px; word-break: break-word; }
+.gates__list li.g-fail { color: #ffa198; }
+.gates__list li.g-none { color: var(--muted); list-style: none; margin-left: -16px; }
+
 /* ---- key/value lists --------------------------------------------------- */
 .kv {
   display: grid;

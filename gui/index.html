@@ -73,6 +73,52 @@
         <dl id="config" class="kv"></dl>
       </section>
 
+      <section class="card" id="analyticsCard">
+        <div class="card__head">
+          <h2>Analytics &amp; Live Readiness</h2>
+          <span class="pill pill--readonly">READ-ONLY</span>
+          <span id="analyticsFreshness" class="pill hidden"></span>
+          <div class="card__head-actions">
+            <span id="analyticsAge" class="muted">&mdash;</span>
+            <button id="btnRefreshAnalytics" class="btn btn--small"
+                    title="Re-reads the existing report files only. Never runs analysis, tests, verifiers, the bot, or the broker.">Refresh Analytics</button>
+          </div>
+        </div>
+
+        <div id="analyticsVerdict" class="verdict verdict--blocked">
+          <span class="verdict__label">LIVE BLOCKED</span>
+          <span id="analyticsVerdictNote" class="verdict__note">awaiting report</span>
+        </div>
+
+        <div class="progress">
+          <div class="progress__head">
+            <span id="progressLabel" class="muted">R-valid trades: UNKNOWN</span>
+            <span id="progressRemaining" class="muted">remaining: UNKNOWN</span>
+          </div>
+          <div class="progress__track"><div id="progressBar" class="progress__bar"></div></div>
+        </div>
+
+        <div class="tiles tiles--analytics">
+          <div class="tile" id="tileNetPnl"><span class="tile__k">NET REALIZED PNL</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileExpectancy"><span class="tile__k">EXPECTANCY R</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileProfitFactor"><span class="tile__k">PROFIT FACTOR</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileWinRate"><span class="tile__k">WIN RATE</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileMaxDd"><span class="tile__k">MAX DRAWDOWN $</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileMaxDdPct"><span class="tile__k">MAX DRAWDOWN %</span><span class="tile__v">UNKNOWN</span></div>
+        </div>
+
+        <dl id="analyticsMeta" class="kv"></dl>
+
+        <div class="gates">
+          <div class="gates__head">FAILED GATES <span id="gatesCount" class="muted">UNKNOWN</span></div>
+          <ul id="failedGates" class="gates__list"></ul>
+          <div class="gates__head">PASSED GATES <span id="passedGatesCount" class="muted">UNKNOWN</span></div>
+          <ul id="passedGates" class="gates__list"></ul>
+        </div>
+
+        <div id="analyticsWarnings" class="gate-warning hidden"></div>
+      </section>
+
     </div>
 
     <div class="col col--right">
