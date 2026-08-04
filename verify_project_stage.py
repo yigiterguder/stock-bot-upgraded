@@ -12,6 +12,33 @@ lazy), so no real credentials are needed.
 """
 import os
 import re
+import os as _os
+import tempfile as _tempfile
+
+# P0 Phase 1: isolate runtime state (latch / locks / generation barrier) and
+# establish the entry-generation barrier this verifier's entry paths require.
+_STATE_DIR = _tempfile.mkdtemp(prefix="verify_stage_")
+_os.environ["STOCK_BOT_STATE_DIR"] = _STATE_DIR
+from state import entry_barrier as _entry_barrier
+
+# bootstrap() journals through state.journal, whose EXECUTION_LOG_FILE is
+# CWD-relative, and it runs BEFORE the os.chdir() isolation further down - so
+# without this redirect its row is appended to the REAL production journal in
+# the repo root. Redirect ONLY for the bootstrap call, then restore, so every
+# later check sees exactly the value it saw before. No assertion is affected.
+import state.journal as _journal
+import state.paper_state as _paper_state
+_saved_journal = _journal.EXECUTION_LOG_FILE
+_saved_paper_state = _paper_state.PAPER_TRADE_STATE_FILE
+_journal.EXECUTION_LOG_FILE = _os.path.join(_STATE_DIR, "bootstrap_journal.csv")
+_paper_state.PAPER_TRADE_STATE_FILE = _os.path.join(
+    _STATE_DIR, "paper_trade_state_stock_1h.json")
+try:
+    _entry_barrier.bootstrap({"pending_orders": {}})
+finally:
+    _journal.EXECUTION_LOG_FILE = _saved_journal
+    _paper_state.PAPER_TRADE_STATE_FILE = _saved_paper_state
+
 import sys
 import csv
 import inspect

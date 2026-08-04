@@ -27,6 +27,33 @@ Covers:
 
 Run:  python verify_full_system_dry_run.py    (exit 0 = all pass)
 """
+import os as _os
+import tempfile as _tempfile
+
+# P0 Phase 1: isolate runtime state (latch / locks / generation barrier) and
+# establish the entry-generation barrier this verifier's entry paths require.
+_STATE_DIR = _tempfile.mkdtemp(prefix="verify_dry_run_")
+_os.environ["STOCK_BOT_STATE_DIR"] = _STATE_DIR
+from state import entry_barrier as _entry_barrier
+
+# bootstrap() journals through state.journal, whose EXECUTION_LOG_FILE is
+# CWD-relative, and it runs BEFORE the os.chdir() isolation further down - so
+# without this redirect its row is appended to the REAL production journal in
+# the repo root. Redirect ONLY for the bootstrap call, then restore, so every
+# later check sees exactly the value it saw before. No assertion is affected.
+import state.journal as _journal
+import state.paper_state as _paper_state
+_saved_journal = _journal.EXECUTION_LOG_FILE
+_saved_paper_state = _paper_state.PAPER_TRADE_STATE_FILE
+_journal.EXECUTION_LOG_FILE = _os.path.join(_STATE_DIR, "bootstrap_journal.csv")
+_paper_state.PAPER_TRADE_STATE_FILE = _os.path.join(
+    _STATE_DIR, "paper_trade_state_stock_1h.json")
+try:
+    _entry_barrier.bootstrap({"pending_orders": {}})
+finally:
+    _journal.EXECUTION_LOG_FILE = _saved_journal
+    _paper_state.PAPER_TRADE_STATE_FILE = _saved_paper_state
+
 import contextlib
 import datetime
 import hashlib
@@ -124,7 +151,10 @@ def _raises(fn, *a):
 
 now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 A_PENDING = {"direction": "BUY", "signal_date": _iso(now - datetime.timedelta(hours=1)),
-             "atr_at_signal": 1.0, "modeled_entry": 100.0, "setup_rank": "A"}
+             "atr_at_signal": 1.0, "modeled_entry": 100.0, "setup_rank": "A",
+             # P0 Phase 1: durable generation stamp; unstamped pendings
+             # are correctly rejected as stale by the entry barrier.
+             "entry_generation": _entry_barrier.require_generation()}
 CANDLE = {"date": _iso(now), "open": 100.0}
 
 
@@ -290,7 +320,16 @@ try:
     record("9a. A-tier paper entry reaches bracket submit", len(submit_calls) == 1)
     record("9b. submit used the paper endpoint (not live-blocked, GO_LIVE False)",
            live_blocked_during is False and b.GO_LIVE is False)
-    record("9c. A-tier paper entry returns submitted", r.get("status") == "submitted")
+    # P0-A: the bare "submitted" status was returned even when the post-fill
+    # protection verification had raised, i.e. it could report success for an
+    # unverified position. It is replaced by explicit VERIFIED outcomes; this
+    # assertion is strictly stronger because it also rejects
+    # critical_protection_unresolved.
+    record("9c. A-tier paper entry returns a VERIFIED submitted outcome",
+           r.get("status") in b.ENTRY_SUBMITTED_STATUSES,
+           f"status={r.get('status')}")
+    record("9c2. A-tier paper entry is never an unverified/critical outcome",
+           r.get("status") != "critical_protection_unresolved")
     record("9d. no real TradingClient/data client constructed (caches None)",
            b._trading_client is None and dp._data_client is None)
 
@@ -303,7 +342,7 @@ try:
     fp = FakePos()
     with patched(get_open_position=lambda s: fp, get_orders_for_protection=lambda s: [],
                  apply_recent_safety_stop_cooldown=lambda *a, **k: False,
-                 check_and_protect=lambda sym, pos, ords, rec: (prot_calls.append((sym, pos, list(ords))) or (pos, ords)),
+                 check_and_protect=lambda sym, pos, ords, rec, **kw: (prot_calls.append((sym, pos, list(ords))) or (pos, ords)),
                  manage_stop_only_take_profit=lambda *a, **k: None,
                  fetch_candles=lambda s, **k: None):
         rec = b.prescan_symbol(make_state(), "AAA", set())

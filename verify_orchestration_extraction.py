@@ -22,6 +22,33 @@ via a lazy handle bound per call, so patching b.<dep> is honored exactly.
 
 Run:  python verify_orchestration_extraction.py    (exit 0 = all pass)
 """
+import os as _os
+import tempfile as _tempfile
+
+# P0 Phase 1: isolate runtime state (latch / locks / generation barrier) and
+# establish the entry-generation barrier this verifier's entry paths require.
+_STATE_DIR = _tempfile.mkdtemp(prefix="verify_orch_")
+_os.environ["STOCK_BOT_STATE_DIR"] = _STATE_DIR
+from state import entry_barrier as _entry_barrier
+
+# bootstrap() journals through state.journal, whose EXECUTION_LOG_FILE is
+# CWD-relative, and it runs BEFORE the os.chdir() isolation further down - so
+# without this redirect its row is appended to the REAL production journal in
+# the repo root. Redirect ONLY for the bootstrap call, then restore, so every
+# later check sees exactly the value it saw before. No assertion is affected.
+import state.journal as _journal
+import state.paper_state as _paper_state
+_saved_journal = _journal.EXECUTION_LOG_FILE
+_saved_paper_state = _paper_state.PAPER_TRADE_STATE_FILE
+_journal.EXECUTION_LOG_FILE = _os.path.join(_STATE_DIR, "bootstrap_journal.csv")
+_paper_state.PAPER_TRADE_STATE_FILE = _os.path.join(
+    _STATE_DIR, "paper_trade_state_stock_1h.json")
+try:
+    _entry_barrier.bootstrap({"pending_orders": {}})
+finally:
+    _journal.EXECUTION_LOG_FILE = _saved_journal
+    _paper_state.PAPER_TRADE_STATE_FILE = _saved_paper_state
+
 import contextlib
 import datetime
 import os
@@ -88,6 +115,9 @@ A_PENDING = {
     "atr_at_signal": 1.0,
     "modeled_entry": 100.0,
     "setup_rank": "A",
+    # P0 Phase 1: pending entries must carry the durable generation
+    # stamp; an unstamped one is correctly rejected as stale.
+    "entry_generation": _entry_barrier.require_generation(),
 }
 CANDLE = {"date": _iso(now), "open": 100.0}
 
@@ -183,8 +213,17 @@ try:
            f"submit_calls={len(submit_calls)}")
     record("6b. bracket submitted with the pending's direction (BUY)",
            bool(submit_calls) and submit_calls[0].get("side") == "BUY")
-    record("6c. successful path returns status submitted",
-           isinstance(res_a, dict) and res_a.get("status") == "submitted")
+    # P0-A: see verify_full_system_dry_run 9c. The bare "submitted" status
+    # could be returned with the post-fill protection state unverified; the
+    # explicit VERIFIED outcomes replace it, and this assertion additionally
+    # rejects critical_protection_unresolved.
+    record("6c. successful path returns a VERIFIED submitted outcome",
+           isinstance(res_a, dict)
+           and res_a.get("status") in b.ENTRY_SUBMITTED_STATUSES,
+           f"status={res_a.get('status') if isinstance(res_a, dict) else res_a}")
+    record("6c2. successful path is never an unverified/critical outcome",
+           isinstance(res_a, dict)
+           and res_a.get("status") != "critical_protection_unresolved")
 
     # ===== 7) unprotected existing position routes to protection flow ======
     prot_calls = []
@@ -194,7 +233,8 @@ try:
 
     fp = FakePos()
 
-    def fake_check_and_protect(symbol, pos, ords, recovered):
+    def fake_check_and_protect(symbol, pos, ords, recovered, **kwargs):
+        # **kwargs absorbs the P0 seams (state=/broker=/latch_path=/guard=)
         prot_calls.append((symbol, pos, list(ords)))
         return pos, ords
 

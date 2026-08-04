@@ -22,8 +22,34 @@ import os
 import sys
 import tempfile
 
+# P0 Phase 1: isolate the runtime state dir (safety latch, broker locks,
+# generation barrier) so this verifier never touches real runtime state.
+_STATE_DIR = tempfile.mkdtemp(prefix="verify_paper_state_")
+os.environ["STOCK_BOT_STATE_DIR"] = _STATE_DIR
+
 import stock_bot_1h as b
+from state import entry_barrier as _eb
 from state import paper_state as p
+
+# queue_pending_paper_order stamps the durable entry generation, so the barrier
+# must exist. Clean-install bootstrap inside the isolated dir above.
+#
+# bootstrap() journals through state.journal, whose EXECUTION_LOG_FILE is
+# CWD-relative, and it runs BEFORE the os.chdir() isolation further down - so
+# without this redirect its row is appended to the REAL production journal in
+# the repo root. Redirect ONLY for the bootstrap call, then restore, so check
+# 6c below still reads exactly the journal it read before. No assertion changes.
+import state.journal as _journal
+_saved_journal = _journal.EXECUTION_LOG_FILE
+_saved_paper_state = p.PAPER_TRADE_STATE_FILE
+_journal.EXECUTION_LOG_FILE = os.path.join(_STATE_DIR, "bootstrap_journal.csv")
+p.PAPER_TRADE_STATE_FILE = os.path.join(
+    _STATE_DIR, "paper_trade_state_stock_1h.json")
+try:
+    _eb.bootstrap({"pending_orders": {}})
+finally:
+    _journal.EXECUTION_LOG_FILE = _saved_journal
+    p.PAPER_TRADE_STATE_FILE = _saved_paper_state
 
 results = []
 
@@ -60,7 +86,10 @@ EXPECTED_SCHEMA_KEYS = ["pending_orders", "last_processed_candle_time",
                         "cooldown_remaining", "buy_reset", "sell_reset",
                         "last_submitted_bar_time", "last_client_order_id",
                         "daily_guard", "last_safety_stop_order_id",
-                        "active_tp_price"]
+                        "active_tp_price",
+                        # P0 Phase 1: entries pulled out of pending_orders when
+                        # the safety latch engaged. Retained, never executable.
+                        "quarantined_orders"]
 record("3. _PAPER_STATE_SCHEMA keys/order unchanged",
        list(b._PAPER_STATE_SCHEMA.keys()) == EXPECTED_SCHEMA_KEYS)
 record("3b. _PAPER_STATE_SCHEMA all values are dict-type",
@@ -107,12 +136,16 @@ try:
     pend = state["pending_orders"]["AAPL"]
     record("6a. pending_orders schema unchanged (exact key set)",
            set(pend.keys()) == {"direction", "signal_date", "atr_at_signal",
-                                "modeled_entry", "setup_rank", "metadata"})
+                                "modeled_entry", "setup_rank", "metadata",
+                                # P0 Phase 1: durable entry-generation stamp.
+                                "entry_generation"})
     record("6b. pending_orders values land correctly",
            pend["direction"] == "BUY" and pend["atr_at_signal"] == 1.5
            and pend["modeled_entry"] == 100.0 and pend["setup_rank"] == "A"
            and pend["signal_date"] == "2026-06-06T19:00:00+00:00"
            and pend["metadata"] == setup["metadata"])
+    record("6d. pending carries the CURRENT durable entry generation",
+           pend["entry_generation"] == _eb.require_generation())
     jrows = list(open(b.EXECUTION_LOG_FILE, encoding="utf-8")) if os.path.exists(b.EXECUTION_LOG_FILE) else []
     record("6c. queue_pending logged a PENDING_QUEUED journal row",
            any("PENDING_QUEUED" in r and "AAPL" in r for r in jrows))
