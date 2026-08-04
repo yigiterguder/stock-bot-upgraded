@@ -1,20 +1,32 @@
-/* Stock Bot Control Panel - frontend.
-   Talks to Python only through the pywebview js_api bridge. No network calls,
-   no external assets, no live-trading control. */
+/* Stock Bot Control Panel - GUI v2 dashboard frontend.
+
+   Presentation layer only. Talks to Python exclusively through the pywebview
+   js_api bridge; no network calls, no external assets, no live-trading control.
+
+   Every value rendered here comes from an existing backend field. Where the
+   backend does not expose a value, this file renders UNKNOWN - it never
+   substitutes 0, NONE, or a client-side guess. */
 
 (function () {
   "use strict";
 
   const UNKNOWN = "UNKNOWN";
+  const POLL_INTERVAL_MS = 750;
+  const MAX_CONSOLE_LINES = 5000;      // mirrors the Python-side buffer cap
+
   let cursor = 0;
-  let busy = false;
-  let launchAllowed = false;
+  let launchAllowed = false;           // mirrors backend status.launch.allowed
   let pollTimer = null;
-  // Configuration render state. renderConfig() must be reachable from the poll
-  // loop, not only from refreshAll(), so a transient config-read failure can
-  // recover on a later successful poll without restarting the GUI.
   let configSignature = null;
   let configHealthy = false;
+  let lastAuthResult = null;           // only source of a CURRENT equity value
+  let lastProcRunning = false;
+  let lastRunFailed = false;
+
+  // Retained line objects so the text filter can re-render without asking the
+  // backend again. Bounded exactly like the DOM and the Python buffer.
+  let consoleLines = [];
+  let consoleFilter = "";
 
   const $ = (id) => document.getElementById(id);
 
@@ -23,6 +35,11 @@
   }
 
   function setFooter(text) { $("footerStatus").textContent = text; }
+
+  function isUnknown(value) {
+    const s = String(value === null || value === undefined ? UNKNOWN : value);
+    return s === UNKNOWN || s.indexOf(UNKNOWN) === 0;
+  }
 
   // ---- confirmation dialog -------------------------------------------------
   let modalResolve = null;
@@ -39,12 +56,32 @@
   $("modalCancel").addEventListener("click", () => closeModal(false));
   $("modalOk").addEventListener("click", () => closeModal(true));
 
-  // ---- badges --------------------------------------------------------------
-  function badge(el, label, value, kind) {
-    el.textContent = label + ": " + value;
+  // ---- small render helpers ------------------------------------------------
+  function badge(el, text, kind) {
+    el.textContent = text;
     el.className = "badge badge--" + kind;
   }
 
+  function chip(id, value, kind) {
+    const el = $(id);
+    el.querySelector(".chip__v").textContent = value;
+    el.className = "chip chip--" + kind;
+  }
+
+  function tile(id, value, kind) {
+    const el = $(id);
+    el.querySelector(".tile__v").textContent = value;
+    el.className = "tile tile--" + (kind || "unknown");
+  }
+
+  // A tri-state backend boolean: true -> OK, false -> FAILED, null -> UNKNOWN.
+  function readableChip(id, flag) {
+    if (flag === true) { chip(id, "OK", "ok"); }
+    else if (flag === false) { chip(id, "FAILED", "bad"); }
+    else { chip(id, UNKNOWN, "unknown"); }
+  }
+
+  // ---- header --------------------------------------------------------------
   function renderHeader(status) {
     const cfg = status.config || {};
     const paper = cfg.trading_mode === "paper";
@@ -52,43 +89,37 @@
     const banner = $("paperBanner");
     if (paper) {
       banner.classList.remove("paper-banner--alert");
-      banner.querySelector("strong").textContent = "PAPER MODE";
+      $("paperBannerText").textContent = "PAPER MODE";
     } else {
       banner.classList.add("paper-banner--alert");
-      banner.querySelector("strong").textContent =
+      $("paperBannerText").textContent =
         "MODE: " + String(cfg.trading_mode || UNKNOWN).toUpperCase();
     }
 
-    badge($("badgeMode"), "MODE", String(cfg.trading_mode || UNKNOWN).toUpperCase(),
-          paper ? "ok" : "bad");
-    badge($("badgeGoLive"), "GO_LIVE",
-          cfg.go_live === false ? "FALSE" : String(cfg.go_live).toUpperCase(),
+    badge($("badgeGoLive"),
+          "GO_LIVE " + (cfg.go_live === false ? "FALSE"
+                        : String(cfg.go_live).toUpperCase()),
           cfg.go_live === false ? "ok" : "bad");
-    badge($("badgeBTier"), "B-TIER",
-          cfg.b_tier_enabled === false ? "DISABLED" : String(cfg.b_tier_enabled).toUpperCase(),
+    badge($("badgeBTier"),
+          "B-TIER " + (cfg.b_tier_enabled === false ? "DISABLED"
+                       : String(cfg.b_tier_enabled).toUpperCase()),
           cfg.b_tier_enabled === false ? "ok" : "bad");
 
-    const broker = status.broker || {};
-    if (broker.state === "READABLE") {
-      badge($("badgeAuth"), "ALPACA AUTH", "OK", "ok");
-      badge($("badgeBroker"), "BROKER", "READABLE", "ok");
-    } else if (broker.auth_ok === null || broker.auth_ok === undefined) {
-      badge($("badgeAuth"), "ALPACA AUTH", UNKNOWN, "warn");
-      badge($("badgeBroker"), "BROKER", UNKNOWN, "warn");
-    } else {
-      badge($("badgeAuth"), "ALPACA AUTH",
-            String(broker.error_type || "FAILED").toUpperCase(), "bad");
-      badge($("badgeBroker"), "BROKER", UNKNOWN, "bad");
-    }
-
     const proc = status.process || {};
-    badge($("badgeProc"), "BOT",
-          proc.running ? ("RUNNING pid=" + proc.pid) : "IDLE",
-          proc.running ? "warn" : "neutral");
+    const launch = status.launch || {};
+    launchAllowed = launch.allowed === true;
+    lastProcRunning = !!proc.running;
+
+    // IDLE / RUNNING / BLOCKED / FAILED
+    let state = "IDLE", kind = "neutral";
+    if (proc.running) { state = "RUNNING"; kind = "run"; }
+    else if (lastRunFailed) { state = "FAILED"; kind = "bad"; }
+    else if (!launchAllowed) { state = "BLOCKED"; kind = "warn"; }
+    badge($("badgeProc"),
+          proc.running && proc.pid ? state + " pid=" + proc.pid : state, kind);
 
     $("strategyVersion").textContent = cfg.strategy_version || "";
 
-    const launch = status.launch || {};
     const warn = $("gateWarning");
     if (launch.allowed === false && (launch.reasons || []).length) {
       warn.classList.remove("hidden");
@@ -96,46 +127,59 @@
     } else {
       warn.classList.add("hidden");
     }
-    launchAllowed = launch.allowed === true;
+
+    renderStrip(status);
     setBusy(!!proc.running);
   }
 
-  function renderAuth(result) {
-    if (!result) { return; }
-    if (result.ok) {
-      badge($("badgeAuth"), "ALPACA AUTH", "OK", "ok");
-      badge($("badgeBroker"), "BROKER",
-            (result.account_status || "READABLE").toUpperCase(), "ok");
-    } else {
-      badge($("badgeAuth"), "ALPACA AUTH",
-            String(result.error_type || "FAILED").toUpperCase(), "bad");
-      // Never render a failed broker query as an empty/zero state.
-      badge($("badgeBroker"), "BROKER", UNKNOWN, "bad");
-    }
+  // ---- safety status strip -------------------------------------------------
+  function renderStrip(status) {
+    const broker = status.broker || {};
+    readableChip("chipAuth", broker.auth_ok);
+    readableChip("chipAccount", broker.account_ok);
+    readableChip("chipPositions", broker.positions_ok);
+    readableChip("chipOrders", broker.orders_ok);
+
+    const cfg = status.config || {};
+    if (cfg.ok === true) { chip("chipConfig", cfg.status || "OK", "ok"); }
+    else if (cfg.ok === false) { chip("chipConfig", cfg.status || "UNREADABLE", "bad"); }
+    else { chip("chipConfig", UNKNOWN, "unknown"); }
+
+    // Runtime state integrity: latch + generation barrier, as reported.
+    const safety = status.safety || {};
+    if (safety.entries_blocked === true) { chip("chipRuntime", "BLOCKED", "bad"); }
+    else if (safety.latch_engaged === false
+             && safety.generation_status === "OK") { chip("chipRuntime", "OK", "ok"); }
+    else { chip("chipRuntime", UNKNOWN, "unknown"); }
+
+    const launch = status.launch || {};
+    if (launch.allowed === true) { chip("chipLaunch", "READY", "ok"); }
+    else if (launch.allowed === false) { chip("chipLaunch", "BLOCKED", "warn"); }
+    else { chip("chipLaunch", UNKNOWN, "unknown"); }
   }
 
-  // ---- key/value rendering -------------------------------------------------
+  // ---- overview tiles ------------------------------------------------------
   const FAILURE_STATUSES = ["FAILED", "FAILED_BROKER_AUTH",
                             "FAILED_BROKER_STATE_UNKNOWN",
                             "CHILD_BROKER_AUTH_MISMATCH"];
-  // Not failures, but never success either: no run has happened, or a run
-  // happened whose broker summary could not be verified.
-  const UNVERIFIED_STATUSES = ["NO_RUN", "INCOMPLETE_SUMMARY"];
 
-  function statusClass(status) {
-    const s = String(status || "").toUpperCase();
-    if (FAILURE_STATUSES.indexOf(s) >= 0) { return "v-bad"; }
-    if (s === "OK") { return "v-ok"; }
-    if (s === "RUNNING") { return "v-warn"; }
-    if (s === "INCOMPLETE_SUMMARY") { return "v-warn"; }
-    if (s === "NO_RUN") { return "v-unknown"; }
-    return "v-unknown";
+  function statusKind(s) {
+    const v = String(s || "").toUpperCase();
+    if (FAILURE_STATUSES.indexOf(v) >= 0) { return "bad"; }
+    if (v === "OK") { return "ok"; }
+    if (v === "RUNNING" || v === "INCOMPLETE_SUMMARY") { return "warn"; }
+    // NO_RUN is listed explicitly so the mapping is auditable rather than
+    // relying on the fallthrough. Both reach the same non-success style.
+    if (v === "NO_RUN") { return "unknown"; }
+    return "unknown";                     // unknown status is never success
   }
+
+  function statusClass(s) { return "v-" + statusKind(s); }
 
   function statusLabel(status) {
     const s = String(status || "").toUpperCase();
-    // ASCII only: app.js is loaded as a separate file and must not depend on
-    // the host honouring the document charset.
+    // ASCII only: app.js is a separate file and must not depend on the host
+    // honouring the document charset.
     if (s === "NO_RUN") { return "NO_RUN - no run yet"; }
     if (s === "INCOMPLETE_SUMMARY") {
       return "INCOMPLETE_SUMMARY - broker summary not observed";
@@ -143,17 +187,61 @@
     return status;
   }
 
+  function renderTiles(s) {
+    if (!s) { return; }
+
+    // CURRENT equity exists only on the test_authentication() probe result.
+    // Until that probe has run this session it is genuinely UNKNOWN.
+    if (lastAuthResult && lastAuthResult.ok && lastAuthResult.equity) {
+      tile("tileEquity", String(lastAuthResult.equity), "ok");
+    } else {
+      tile("tileEquity", UNKNOWN, "unknown");
+    }
+
+    if (isUnknown(s.equity_delta)) {
+      tile("tileDelta", UNKNOWN, "unknown");
+    } else {
+      const d = Number(s.equity_delta);
+      tile("tileDelta", (d > 0 ? "+" : "") + s.equity_delta,
+           d === 0 ? "ok" : (d > 0 ? "ok" : "bad"));
+    }
+
+    // A VERIFIED empty broker state reads NONE; anything unverified stays
+    // UNKNOWN. The backend decides which - the frontend never converts one
+    // into the other.
+    tile("tilePositions", s.open_positions_display,
+         s.positions_verified ? "ok" : "unknown");
+    tile("tileOrders", s.open_orders_display,
+         s.orders_verified ? "ok" : "unknown");
+
+    tile("tileSubmitted",
+         (s.orders_submitted === null || s.orders_submitted === undefined)
+           ? UNKNOWN : String(s.orders_submitted),
+         (s.orders_submitted === null || s.orders_submitted === undefined)
+           ? "unknown" : "ok");
+
+    tile("tileStatus", s.status || UNKNOWN, statusKind(s.status));
+    tile("tileTime", s.ended_at || s.started_at || UNKNOWN,
+         (s.ended_at || s.started_at) ? "ok" : "unknown");
+    tile("tileExit",
+         (s.exit_code === null || s.exit_code === undefined)
+           ? UNKNOWN : String(s.exit_code),
+         (s.exit_code === null || s.exit_code === undefined) ? "unknown"
+           : (s.failed ? "bad" : (s.exit_code === 0 ? "ok" : "bad")));
+  }
+
+  // ---- key/value rendering -------------------------------------------------
   function classFor(value) {
     const s = String(value);
-    if (s === UNKNOWN || s.indexOf(UNKNOWN) === 0) { return "v-unknown"; }
-    if (s === "false" || s === "FALSE" || s === "DISABLED" || s === "OK" ||
-        s === "true_ok") { return "v-ok"; }
+    if (isUnknown(s)) { return "v-unknown"; }
+    if (s === "false" || s === "FALSE" || s === "DISABLED" || s === "OK") { return "v-ok"; }
     if (s === "true" || s === "TRUE" || s === "ENABLED" || s === "FAILED") { return "v-bad"; }
     return "";
   }
 
   function renderKV(el, rows) {
     el.innerHTML = "";
+    const frag = document.createDocumentFragment();
     rows.forEach(function (row) {
       const dt = document.createElement("dt");
       dt.textContent = row[0];
@@ -161,17 +249,40 @@
       const value = (row[1] === null || row[1] === undefined) ? UNKNOWN : row[1];
       dd.textContent = String(value);
       dd.className = row[2] || classFor(value);
-      el.appendChild(dt);
-      el.appendChild(dd);
+      frag.appendChild(dt);
+      frag.appendChild(dd);
     });
+    el.appendChild(frag);
   }
 
+  // ---- last-run section ----------------------------------------------------
+  function renderSummary(s) {
+    if (!s) { return; }
+    lastRunFailed = s.failed === true;
+    renderTiles(s);
+
+    const warnings = (s.parser_warnings || []);
+    renderKV($("summary"), [
+      ["status", statusLabel(s.status), statusClass(s.status)],
+      ["equity start", s.equity_start],
+      ["equity end", s.equity_end],
+      ["delta", s.equity_delta],
+      ["open positions", s.open_positions_display,
+        s.positions_verified ? "v-ok" : "v-unknown"],
+      ["open orders", s.open_orders_display,
+        s.orders_verified ? "v-ok" : "v-unknown"],
+      ["submitted orders", s.orders_submitted],
+      ["warnings", warnings.join(", ") || "none",
+        warnings.length ? "v-warn" : "v-ok"],
+      ["run log", s.run_log || UNKNOWN]
+    ]);
+  }
+
+  // ---- read-only configuration --------------------------------------------
   // A config-read failure must NEVER look like a valid empty configuration.
-  // When the read failed, every symbol group reads UNKNOWN - never "none".
   function symbolsFor(cfg, group) {
     if (cfg.ok !== true) { return UNKNOWN; }
-    const syms = cfg.symbols || {};
-    const list = syms[group] || [];
+    const list = (cfg.symbols || {})[group] || [];
     return list.length ? list.join(", ") : "none";
   }
 
@@ -181,29 +292,30 @@
     const status = cfg.status || (healthy ? "OK" : UNKNOWN);
 
     const pill = $("configStatus");
-    if (pill) {
-      if (healthy) {
-        pill.classList.add("hidden");
-        pill.textContent = "";
-      } else {
-        pill.classList.remove("hidden");
-        pill.textContent = "CONFIG: " + status;
-      }
+    if (healthy) {
+      pill.classList.add("hidden");
+      pill.textContent = "";
+    } else {
+      pill.classList.remove("hidden");
+      pill.textContent = "CONFIG UNREADABLE";
     }
 
     const rows = [
       ["config status", status, healthy ? "v-ok" : "v-bad"],
-      ["trading mode", cfg.trading_mode, cfg.trading_mode === "paper" ? "v-ok" : "v-bad"],
-      ["go_live", String(cfg.go_live), cfg.go_live === false ? "v-ok" : "v-bad"],
-      ["B-tier enabled", String(cfg.b_tier_enabled),
-        cfg.b_tier_enabled === false ? "v-ok" : "v-bad"],
-      ["risk per trade", cfg.risk_per_trade],
-      ["max portfolio slots", cfg.max_portfolio_slots],
-      ["data source", cfg.data_source],
-      ["pending age limit (h)", cfg.pending_age_limit_hours],
       ["trade symbols", symbolsFor(cfg, "trade")],
       ["watch symbols", symbolsFor(cfg, "watch")],
-      ["disabled symbols", symbolsFor(cfg, "disabled")]
+      ["disabled symbols", symbolsFor(cfg, "disabled")],
+      ["risk per trade", healthy ? cfg.risk_per_trade : UNKNOWN],
+      // SL/TP ATR multiples are not exposed by the current backend config
+      // payload. Phase 1 is presentation-only, so they render UNKNOWN rather
+      // than being sourced from anywhere else.
+      ["SL ATR", UNKNOWN],
+      ["TP ATR", UNKNOWN],
+      ["data source", healthy ? cfg.data_source : UNKNOWN],
+      ["B-tier state", healthy
+        ? (cfg.b_tier_enabled === false ? "DISABLED" : "ENABLED")
+        : UNKNOWN,
+        cfg.b_tier_enabled === false ? "v-ok" : "v-bad"]
     ];
     if (!healthy && cfg.error) {
       rows.push(["config error", String(cfg.error), "v-bad"]);
@@ -228,10 +340,11 @@
     }
   }
 
+  // ---- advanced diagnostics ------------------------------------------------
   function renderPaths(info) {
     if (!info) { return; }
-    const box = $("gateWarning");
     if (info.ok === false && (info.problems || []).length) {
+      const box = $("gateWarning");
       box.classList.remove("hidden");
       box.textContent = "Launch blocked - path resolution failed: "
         + info.problems.join(" | ");
@@ -239,16 +352,20 @@
     renderKV($("paths"), [
       ["frozen", String(info.frozen)],
       ["executable", info.executable_path],
-      ["project root", info.project_root,
-        info.project_root ? "v-ok" : "v-bad"],
+      ["project root", info.project_root, info.project_root ? "v-ok" : "v-bad"],
       ["python interpreter", info.python_interpreter,
         info.python_interpreter ? "v-ok" : "v-bad"],
       ["bot script", info.bot_script, info.bot_script ? "v-ok" : "v-bad"],
+      ["config file", info.config_file, info.config_file ? "v-ok" : "v-bad"],
+      ["asset directory", info.asset_directory],
+      ["child command", (info.child_command || []).join("  ") || UNKNOWN],
       ["cwd", info.cwd, info.cwd ? "v-ok" : "v-bad"],
       ["alpaca key present", String(info.alpaca_key_present),
         info.alpaca_key_present ? "v-ok" : "v-bad"],
       ["alpaca secret present", String(info.alpaca_secret_present),
-        info.alpaca_secret_present ? "v-ok" : "v-bad"]
+        info.alpaca_secret_present ? "v-ok" : "v-bad"],
+      ["problems", (info.problems || []).join(" | ") || "none",
+        (info.problems || []).length ? "v-bad" : "v-ok"]
     ]);
   }
 
@@ -266,64 +383,42 @@
     ]);
   }
 
-  function renderSummary(s) {
-    if (!s) { return; }
-    const auth = (s.auth_errors || []).length;
-    const brok = (s.broker_errors || []).length;
-    renderKV($("summary"), [
-      ["run start", s.started_at],
-      ["run end", s.ended_at],
-      ["exit code", s.exit_code === null || s.exit_code === undefined ? UNKNOWN : s.exit_code,
-        // exit_code 0 alone is NOT success; a semantic failure paints it red.
-        s.failed ? "v-bad"
-                 : (s.exit_code === 0 ? "v-ok"
-                    : (s.exit_code === null ? "v-unknown" : "v-bad"))],
-      ["status", statusLabel(s.status), statusClass(s.status)],
-      ["manually stopped", String(!!s.manually_stopped)],
-      ["equity start", s.equity_start],
-      ["equity end", s.equity_end],
-      ["equity delta", s.equity_delta],
-      ["parser warnings", (s.parser_warnings || []).join(", ") || "none",
-        (s.parser_warnings || []).length ? "v-warn" : "v-ok"],
-      ["orders submitted", s.orders_submitted],
-      // The backend decides how a broker state may be rendered: only a
-      // VERIFIED empty state is allowed to read "NONE".
-      ["open positions", s.open_positions_display,
-        s.positions_verified ? "v-ok" : "v-unknown"],
-      ["open orders", s.open_orders_display,
-        s.orders_verified ? "v-ok" : "v-unknown"],
-      ["pending orders", Array.isArray(s.pending_orders)
-        ? (s.pending_orders.join(", ") || "none") : s.pending_orders],
-      ["closest symbol", s.closest_symbol],
-      ["auth errors", auth, auth ? "v-bad" : "v-ok"],
-      ["broker errors", brok, brok ? "v-bad" : "v-ok"],
-      ["cached data used", String(!!s.cached_data_used)],
-      ["run log", s.run_log || UNKNOWN],
-      ["child cwd", s.cwd || UNKNOWN],
-      ["alpaca key present", s.credentials
-        ? String(s.credentials.alpaca_key_present) : UNKNOWN,
-        (s.credentials && s.credentials.alpaca_key_present) ? "v-ok" : "v-bad"],
-      ["alpaca secret present", s.credentials
-        ? String(s.credentials.alpaca_secret_present) : UNKNOWN,
-        (s.credentials && s.credentials.alpaca_secret_present) ? "v-ok" : "v-bad"]
-    ]);
-  }
-
   function renderVerifiers(summary) {
     const box = $("verifierBox");
     box.innerHTML = "";
     if (!summary || !summary.results) { return; }
     const head = document.createElement("div");
-    head.innerHTML = "<span>verifiers</span><span>" + summary.passed +
-      " passed / " + summary.failed + " failed</span>";
+    const label = document.createElement("span");
+    label.textContent = "verifiers";
+    const score = document.createElement("span");
+    score.textContent = summary.passed + " passed / " + summary.failed + " failed";
+    head.appendChild(label);
+    head.appendChild(score);
     box.appendChild(head);
     summary.results.forEach(function (r) {
       const row = document.createElement("div");
-      row.innerHTML = "<span>" + r.name + "</span><span class='" +
-        (r.ok ? "vp" : "vf") + "'>" + (r.ok ? "PASS" : "FAIL exit=" + r.exit_code) +
-        "</span>";
+      const name = document.createElement("span");
+      name.textContent = r.name;
+      const verdict = document.createElement("span");
+      verdict.className = r.ok ? "vp" : "vf";
+      verdict.textContent = r.ok ? "PASS" : "FAIL exit=" + r.exit_code;
+      row.appendChild(name);
+      row.appendChild(verdict);
       box.appendChild(row);
     });
+  }
+
+  function renderAuth(result) {
+    if (!result) { return; }
+    lastAuthResult = result;
+    if (result.ok) {
+      chip("chipAuth", "OK", "ok");
+      chip("chipAccount", (result.account_status || "READABLE").toUpperCase(), "ok");
+    } else {
+      chip("chipAuth", String(result.error_type || "FAILED").toUpperCase(), "bad");
+      // Never render a failed broker query as an empty/zero state.
+      chip("chipAccount", UNKNOWN, "unknown");
+    }
   }
 
   // ---- console -------------------------------------------------------------
@@ -337,32 +432,65 @@
     return "";
   }
 
+  function matchesFilter(text) {
+    return !consoleFilter || text.toLowerCase().indexOf(consoleFilter) >= 0;
+  }
+
+  function lineNode(text) {
+    const span = document.createElement("span");
+    const cls = lineClass(text);
+    if (cls) { span.className = cls; }
+    span.textContent = text + "\n";
+    return span;
+  }
+
+  function updateConsoleCount() {
+    const shown = $("console").childNodes.length;
+    $("consoleCount").textContent = consoleFilter
+      ? (shown + " of " + consoleLines.length + " lines")
+      : (shown + " lines");
+  }
+
   function appendLines(lines) {
     if (!lines || !lines.length) { return; }
     const el = $("console");
     const stick = $("autoScroll").checked;
     const frag = document.createDocumentFragment();
+    let appended = 0;
     lines.forEach(function (item) {
-      const span = document.createElement("span");
-      const cls = lineClass(item.text);
-      if (cls) { span.className = cls; }
-      span.textContent = item.text + "\n";
-      frag.appendChild(span);
+      const text = item.text;
+      consoleLines.push(text);
+      if (matchesFilter(text)) { frag.appendChild(lineNode(text)); appended += 1; }
+    });
+    while (consoleLines.length > MAX_CONSOLE_LINES) { consoleLines.shift(); }
+    if (appended) { el.appendChild(frag); }
+    // Bounded DOM: mirror the Python-side cap.
+    while (el.childNodes.length > MAX_CONSOLE_LINES) { el.removeChild(el.firstChild); }
+    updateConsoleCount();
+    if (stick) { el.scrollTop = el.scrollHeight; }
+  }
+
+  // Presentation only: re-renders the retained lines through the filter.
+  // Never contacts the backend and never alters the backend buffer.
+  function renderConsole() {
+    const el = $("console");
+    el.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    consoleLines.forEach(function (text) {
+      if (matchesFilter(text)) { frag.appendChild(lineNode(text)); }
     });
     el.appendChild(frag);
-    // Bounded DOM: mirror the Python-side cap.
-    while (el.childNodes.length > 5000) { el.removeChild(el.firstChild); }
-    $("consoleCount").textContent = el.childNodes.length + " lines";
-    if (stick) { el.scrollTop = el.scrollHeight; }
+    updateConsoleCount();
+    if ($("autoScroll").checked) { el.scrollTop = el.scrollHeight; }
   }
 
   // ---- busy state ----------------------------------------------------------
   function setBusy(running) {
-    busy = running;
     ["btnAuth", "btnPytest", "btnVerify"].forEach(function (id) {
       $(id).disabled = running;
     });
-    // Run requires BOTH "nothing running" AND a fully verified broker.
+    // The Run button obeys the BACKEND gate exactly: status.launch.allowed.
+    // Nothing here re-derives or relaxes that decision.
     $("btnRun").disabled = running || !launchAllowed;
     $("btnRun").title = launchAllowed ? ""
       : "Blocked until paper mode, GO_LIVE=false, B-tier disabled, and a "
@@ -378,13 +506,11 @@
       const out = await a.read_output(cursor);
       if (out) { cursor = out.cursor; appendLines(out.lines); }
       const status = await a.get_status();
-      renderHeader(status);
-      // Configuration is re-rendered from the poll loop too, so a panel that
-      // came up before the first successful config read cannot stay stale.
-      maybeRenderConfig(status.config);
-      renderSafety(status.safety);
       const summary = await a.get_last_run();
       renderSummary(summary);
+      renderHeader(status);
+      maybeRenderConfig(status.config);
+      renderSafety(status.safety);
     } catch (e) {
       setFooter("poll error: " + e);
     }
@@ -393,13 +519,13 @@
   async function refreshAll() {
     const a = api();
     if (!a) { return; }
-    setFooter("refreshing…");
+    setFooter("refreshing...");
     const status = await a.get_status();
+    renderSummary(await a.get_last_run());
     renderHeader(status);
     renderConfig(status.config);
     renderSafety(status.safety);
     renderPaths(status.paths);
-    renderSummary(await a.get_last_run());
     setFooter("updated " + (status.server_time || ""));
   }
 
@@ -410,10 +536,10 @@
       "This launches stock_bot_1h.py once in PAPER mode. No live order can be " +
       "placed: GO_LIVE stays False and B-tier stays disabled. Continue?");
     if (!ok) { return; }
-    setFooter("starting paper run…");
+    setFooter("starting paper run...");
     const res = await api().start_paper_run();
     if (!res.ok) {
-      setFooter("refused: " + res.error_type + " — " + res.message +
+      setFooter("refused: " + res.error_type + " - " + res.message +
                 ((res.reasons || []).length ? " (" + res.reasons.join("; ") + ")" : ""));
     } else {
       setFooter("paper run started (pid " + res.pid + ")");
@@ -433,19 +559,19 @@
   });
 
   $("btnAuth").addEventListener("click", async function () {
-    setFooter("testing Alpaca authentication (paper)…");
+    setFooter("testing Alpaca authentication (paper)...");
     const res = await api().test_authentication();
     renderAuth(res);
     await refreshAll();
     setFooter(res.ok
-      ? ("broker verified — account " + res.account_status + ", equity " +
+      ? ("broker verified - account " + res.account_status + ", equity " +
          res.equity + " (positions + orders readable)")
-      : ("broker NOT verified — " + (res.error_type || "FAILED") +
+      : ("broker NOT verified - " + (res.error_type || "FAILED") +
          "; " + (res.failures || []).join("; ") + "; broker state UNKNOWN"));
   });
 
   $("btnPytest").addEventListener("click", async function () {
-    setFooter("running pytest…");
+    setFooter("running pytest...");
     const res = await api().run_pytest();
     setFooter(res.ok ? "pytest running (pid " + res.pid + ")"
                      : ("pytest refused: " + res.message));
@@ -453,7 +579,7 @@
   });
 
   $("btnVerify").addEventListener("click", async function () {
-    setFooter("running verifiers…");
+    setFooter("running verifiers...");
     setBusy(true);
     const res = await api().run_verifiers();
     setBusy(false);
@@ -470,18 +596,34 @@
     setFooter(res.ok ? ("opened " + res.path) : ("could not open logs: " + res.message));
   });
 
-  $("btnClear").addEventListener("click", async function () {
-    await api().clear_output();
+  // Clear VISIBLE output only. This is a presentation control: it empties the
+  // DOM and the retained line list. It deliberately does NOT call any backend
+  // method, so no log file and no backend buffer is truncated or modified.
+  $("btnClear").addEventListener("click", function () {
+    consoleLines = [];
     $("console").innerHTML = "";
-    $("consoleCount").textContent = "0 lines";
-    setFooter("console cleared");
+    updateConsoleCount();
+    setFooter("visible output cleared (no log file or backend buffer changed)");
+  });
+
+  $("consoleFilter").addEventListener("input", function (e) {
+    consoleFilter = String(e.target.value || "").toLowerCase();
+    renderConsole();
+  });
+
+  $("autoScroll").addEventListener("change", function () {
+    if ($("autoScroll").checked) {
+      const el = $("console");
+      el.scrollTop = el.scrollHeight;
+    }
   });
 
   // ---- boot ----------------------------------------------------------------
   function boot() {
     refreshAll().then(function () {
       if (pollTimer) { clearInterval(pollTimer); }
-      pollTimer = setInterval(poll, 750);
+      // Exactly one recurring timer drives the whole panel.
+      pollTimer = setInterval(poll, POLL_INTERVAL_MS);
     }).catch(function (e) { setFooter("startup error: " + e); });
   }
 

@@ -1,82 +1,114 @@
 <meta charset="utf-8">
 <div class="app">
+
+  <!-- PAPER MODE is the strongest visual indicator on the page. -->
   <div id="paperBanner" class="paper-banner">
     <span class="paper-banner__dot"></span>
-    <strong>PAPER MODE</strong>
-    <span class="paper-banner__sub">simulated orders only &mdash; no live trading control exists in this application</span>
+    <strong id="paperBannerText">PAPER MODE</strong>
+    <span class="paper-banner__sub">simulated orders only &mdash; this application contains no live-trading control</span>
   </div>
 
   <header class="header">
-    <div class="header__title">
-      <h1>Stock Bot Control Panel</h1>
-      <span id="strategyVersion" class="muted">&mdash;</span>
-    </div>
-    <div id="badges" class="badges">
-      <span class="badge badge--neutral" id="badgeMode">MODE: &hellip;</span>
+    <h1 class="header__title">STOCK BOT CONTROL PANEL</h1>
+    <div class="header__badges">
       <span class="badge badge--neutral" id="badgeGoLive">GO_LIVE: &hellip;</span>
       <span class="badge badge--neutral" id="badgeBTier">B-TIER: &hellip;</span>
-      <span class="badge badge--neutral" id="badgeAuth">ALPACA AUTH: UNKNOWN</span>
-      <span class="badge badge--neutral" id="badgeBroker">BROKER: UNKNOWN</span>
-      <span class="badge badge--neutral" id="badgeProc">BOT: IDLE</span>
-      <span class="badge badge--neutral" id="badgeMarket">MARKET: UNKNOWN</span>
+      <span class="badge badge--neutral" id="badgeProc">IDLE</span>
+      <span class="muted" id="strategyVersion">&mdash;</span>
     </div>
   </header>
 
+  <!-- Safety status strip: every value comes from the backend as-is. -->
+  <section class="strip" id="safetyStrip" aria-label="Safety status">
+    <div class="chip" id="chipAuth"><span class="chip__k">ALPACA AUTH</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipAccount"><span class="chip__k">ACCOUNT</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipPositions"><span class="chip__k">POSITIONS</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipOrders"><span class="chip__k">ORDERS</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipConfig"><span class="chip__k">CONFIG</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipRuntime"><span class="chip__k">RUNTIME STATE</span><span class="chip__v">UNKNOWN</span></div>
+    <div class="chip" id="chipLaunch"><span class="chip__k">LAUNCH READY</span><span class="chip__v">UNKNOWN</span></div>
+  </section>
+
   <section class="controls">
-    <button id="btnRun"      class="btn btn--primary">Run Paper Bot Once</button>
-    <button id="btnStop"     class="btn btn--danger" disabled>Stop Current Run</button>
-    <button id="btnAuth"     class="btn">Test Alpaca Authentication</button>
-    <button id="btnPytest"   class="btn">Run Pytest</button>
-    <button id="btnVerify"   class="btn">Run Verifiers</button>
-    <button id="btnRefresh"  class="btn">Refresh Status</button>
-    <button id="btnLogs"     class="btn">Open Logs Folder</button>
+    <button id="btnRun"     class="btn btn--primary">Run Paper Bot Once</button>
+    <button id="btnStop"    class="btn btn--danger" disabled>Stop Run</button>
+    <button id="btnRefresh" class="btn">Refresh Status</button>
+    <button id="btnAuth"    class="btn">Test Alpaca Authentication</button>
+    <button id="btnPytest"  class="btn">Run Pytest</button>
+    <button id="btnVerify"  class="btn">Run Verifiers</button>
+    <button id="btnLogs"    class="btn">Open Logs Folder</button>
   </section>
 
   <div id="gateWarning" class="gate-warning hidden"></div>
 
   <main class="grid">
-    <section class="card card--console">
-      <div class="card__head">
-        <h2>Bot Output</h2>
-        <div class="card__head-actions">
-          <label class="checkbox">
-            <input type="checkbox" id="autoScroll" checked> auto-scroll
-          </label>
-          <span id="consoleCount" class="muted">0 lines</span>
-          <button id="btnClear" class="btn btn--small">Clear Console</button>
+
+    <div class="col col--left">
+
+      <section class="card">
+        <div class="card__head"><h2>Overview</h2></div>
+        <div class="tiles" id="tiles">
+          <div class="tile" id="tileEquity"><span class="tile__k">CURRENT EQUITY</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileDelta"><span class="tile__k">LAST-RUN DELTA</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tilePositions"><span class="tile__k">OPEN POSITIONS</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileOrders"><span class="tile__k">OPEN ORDERS</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileSubmitted"><span class="tile__k">ORDERS SUBMITTED</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileStatus"><span class="tile__k">LAST-RUN STATUS</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileTime"><span class="tile__k">LAST-RUN TIME</span><span class="tile__v">UNKNOWN</span></div>
+          <div class="tile" id="tileExit"><span class="tile__k">EXIT CODE</span><span class="tile__v">UNKNOWN</span></div>
         </div>
-      </div>
-      <pre id="console" class="console" aria-live="polite"></pre>
-    </section>
+      </section>
 
-    <section class="card">
-      <div class="card__head"><h2>Last Run Summary</h2></div>
-      <dl id="summary" class="kv"></dl>
-    </section>
+      <section class="card">
+        <div class="card__head"><h2>Last Run</h2></div>
+        <dl id="summary" class="kv"></dl>
+      </section>
 
-    <section class="card">
-      <div class="card__head">
-        <h2>Configuration</h2>
-        <span class="pill pill--readonly">READ-ONLY</span>
-        <span id="configStatus" class="pill pill--alert hidden"></span>
-      </div>
-      <dl id="config" class="kv"></dl>
-    </section>
+      <section class="card">
+        <div class="card__head">
+          <h2>Configuration</h2>
+          <span class="pill pill--readonly">READ-ONLY</span>
+          <span id="configStatus" class="pill pill--alert hidden"></span>
+        </div>
+        <dl id="config" class="kv"></dl>
+      </section>
 
-    <section class="card">
-      <div class="card__head">
-        <h2>Launch Paths</h2>
-        <span class="pill pill--readonly">DIAGNOSTIC</span>
-      </div>
-      <dl id="paths" class="kv"></dl>
-    </section>
+    </div>
 
-    <section class="card">
-      <div class="card__head"><h2>Safety State</h2></div>
-      <dl id="safety" class="kv"></dl>
-      <div id="verifierBox" class="verifiers"></div>
-    </section>
+    <div class="col col--right">
+      <section class="card card--console">
+        <div class="card__head">
+          <h2>Bot Output</h2>
+          <div class="card__head-actions">
+            <input type="text" id="consoleFilter" class="input" placeholder="filter text" autocomplete="off">
+            <label class="checkbox"><input type="checkbox" id="autoScroll" checked> auto-scroll</label>
+            <span id="consoleCount" class="muted">0 lines</span>
+            <button id="btnClear" class="btn btn--small" title="Clears the visible output only. No log file or backend buffer is modified.">Clear Visible Output</button>
+          </div>
+        </div>
+        <pre id="console" class="console" aria-live="polite"></pre>
+      </section>
+    </div>
+
   </main>
+
+  <details class="advanced" id="advanced">
+    <summary>Advanced diagnostics</summary>
+    <div class="advanced__body">
+      <section class="card">
+        <div class="card__head">
+          <h2>Launch Paths</h2>
+          <span class="pill pill--readonly">DIAGNOSTIC</span>
+        </div>
+        <dl id="paths" class="kv"></dl>
+      </section>
+      <section class="card">
+        <div class="card__head"><h2>Safety State</h2></div>
+        <dl id="safety" class="kv"></dl>
+        <div id="verifierBox" class="verifiers"></div>
+      </section>
+    </div>
+  </details>
 
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal__box">

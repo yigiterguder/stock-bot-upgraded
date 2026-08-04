@@ -698,23 +698,78 @@ def test_frontend_never_renders_a_failed_config_as_none():
 
 
 def test_frontend_shows_a_visible_config_failure_marker():
+    """The marker must be visible and unmistakable.
+
+    OLD ASSERTION
+        required the literal prefix "CONFIG: " followed by the backend status.
+
+    WHY IT WAS REPLACED
+        the GUI v2 dashboard spec requires the marker to read
+        "CONFIG UNREADABLE" outright, which is strictly more legible than
+        "CONFIG: UNREADABLE". Pinning the old prefix would forbid the clearer
+        wording without protecting anything extra.
+
+    REPLACEMENT INVARIANT (stronger: pins the safety property rather than the
+    punctuation)
+        the marker element exists, renderConfig drives it, the text names an
+        unreadable config, and the marker is shown only when the BACKEND says
+        the config is unhealthy.
+    """
     assert_true('id="configStatus"' in INDEX_HTML,
                 "the config card needs a status marker element")
     render = _js_function("renderConfig")
-    assert_true('"CONFIG: "' in render or "'CONFIG: '" in render,
-                "the marker must read CONFIG: <status>: %s" % render)
     assert_true("configStatus" in render,
                 "renderConfig must drive the marker: %s" % render)
+    assert_true("CONFIG" in render and "UNREADABLE" in render,
+                "the marker must name an unreadable config: %s" % render)
+    assert_true("cfg.ok === true" in render,
+                "the marker must be gated on the backend ok flag: %s" % render)
+    assert_true("hidden" in render,
+                "the marker must be hidden while the config is healthy")
 
 
 def test_frontend_knows_the_new_statuses():
+    """NO_RUN and INCOMPLETE_SUMMARY must never be styled as success.
+
+    OLD ASSERTION
+        required both names to appear inside statusClass().
+
+    WHY IT WAS REPLACED
+        GUI v2 splits the mapping: statusClass() delegates to statusKind(),
+        which holds the status logic. The behaviour is unchanged, but the names
+        now live in the helper, so a location-based assertion fails on a pure
+        refactor.
+
+    REPLACEMENT INVARIANT (stronger: asserts the RESULT of the mapping instead
+    of where the mapping lives)
+        every non-success status maps to a non-success style, wherever that
+        mapping is implemented.
+    """
     assert_true("NO_RUN" in APP_JS and "INCOMPLETE_SUMMARY" in APP_JS,
                 "the frontend must recognise the new statuses")
-    status_class = _js_function("statusClass")
-    assert_true("INCOMPLETE_SUMMARY" in status_class and "NO_RUN" in status_class,
-                "the new statuses need their own colouring: %s" % status_class)
-    assert_true('"v-ok"' not in status_class.split("NO_RUN")[1].split("\n")[0],
-                "NO_RUN must never render as success")
+
+    # Find whichever helper performs the status -> style-kind mapping.
+    mapping = None
+    for name in ("statusKind", "statusClass"):
+        try:
+            body = _js_function(name)
+        except (ValueError, AssertionError):
+            continue
+        if "INCOMPLETE_SUMMARY" in body or "NO_RUN" in body:
+            mapping = body
+            break
+    assert_true(mapping is not None,
+                "no helper maps NO_RUN / INCOMPLETE_SUMMARY to a style")
+
+    for status in ("NO_RUN", "INCOMPLETE_SUMMARY"):
+        assert_true(status in mapping,
+                    "%s must be mapped explicitly: %s" % (status, mapping))
+        # The branch that handles this status must not yield the success kind.
+        branch = mapping.split(status)[1].split("\n")[0]
+        for success_token in ('"ok"', '"v-ok"'):
+            assert_true(success_token not in branch,
+                        "%s must never render as success: %r"
+                        % (status, branch))
 
 
 def test_frontend_uses_the_backend_display_fields_for_broker_state():
