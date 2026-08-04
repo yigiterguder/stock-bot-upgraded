@@ -18,8 +18,73 @@ pure `live_gates` helper (for trading-mode parsing) — so it is import-safe.
 from __future__ import annotations
 
 import json
+import os
+import sys
 
 import live_gates  # pure, broker-free; no dependency back on the bot
+
+
+# ---- strategy_config.json location ---------------------------------------
+# The config file is the single source of truth and lives at the project root,
+# beside this module. It used to be opened through the bare relative name, so
+# resolution depended on os.getcwd(): any process started from another
+# directory - notably the packaged control panel launched from Explorer -
+# silently fell back to built-in defaults with an EMPTY symbol universe while
+# still reporting a healthy config.
+#
+# Resolution is now anchored to this file, with a frozen-build fallback, and
+# never depends on the current working directory. os.chdir is not used.
+STRATEGY_CONFIG_FILENAME = "strategy_config.json"
+
+
+def _candidate_config_paths():
+    """Ordered candidate locations for strategy_config.json. Never raises."""
+    candidates = []
+
+    # 1. Beside this module: the normal source and operational-project layout.
+    try:
+        candidates.append(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            STRATEGY_CONFIG_FILENAME))
+    except Exception:
+        pass
+
+    # 2. Frozen build: this module is bundled INSIDE the executable, so
+    #    __file__ points into the PyInstaller unpack directory, which carries
+    #    no config. Walk up from the executable to the first ancestor holding
+    #    the real file (for <project>/dist/App/App.exe that is <project>).
+    if getattr(sys, "frozen", False):
+        try:
+            here = os.path.dirname(os.path.abspath(sys.executable))
+            while True:
+                candidates.append(os.path.join(here, STRATEGY_CONFIG_FILENAME))
+                parent = os.path.dirname(here)
+                if parent == here:
+                    break
+                here = parent
+        except Exception:
+            pass
+
+    # 3. The legacy CWD-relative name, kept LAST so this change can never
+    #    introduce a new failure mode for a layout that worked before.
+    candidates.append(STRATEGY_CONFIG_FILENAME)
+    return candidates
+
+
+def _default_config_path():
+    """First candidate that exists on disk.
+
+    Falls back to the anchored path so a genuinely missing file still produces
+    the usual clear "not found" log line rather than a confusing bare name.
+    """
+    candidates = _candidate_config_paths()
+    for candidate in candidates:
+        try:
+            if os.path.isfile(candidate):
+                return candidate
+        except Exception:
+            continue
+    return candidates[0] if candidates else STRATEGY_CONFIG_FILENAME
 
 
 # ---- strategy_config.json loader -----------------------------------------
@@ -27,7 +92,7 @@ import live_gates  # pure, broker-free; no dependency back on the bot
 # is absent or missing a key, _cfg() returns the supplied default - which is
 # always the pre-config-loader value, so the bot's behavior is identical to
 # before the file existed.
-def _load_strategy_config(path="strategy_config.json"):
+def _load_strategy_config(path=None):
     """Load strategy_config.json. Live trading must never crash on a bad
     config: every failure mode degrades to built-in defaults with a clear
     log line that distinguishes:
@@ -36,7 +101,13 @@ def _load_strategy_config(path="strategy_config.json"):
       - file unreadable (permissions, IO)
       - root not an object
       - any other unexpected failure
+
+    ``path=None`` resolves the project-anchored default and never consults the
+    CWD. An explicit path is used verbatim, so a caller passing a relative path
+    keeps exactly the previous semantics.
     """
+    if path is None:
+        path = _default_config_path()
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)

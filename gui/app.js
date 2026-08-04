@@ -280,28 +280,54 @@
 
   // ---- read-only configuration --------------------------------------------
   // A config-read failure must NEVER look like a valid empty configuration.
+
+  // A universe with no trade, no watch AND no disabled symbol is not a
+  // configuration this bot can operate under. It is what the backend reports
+  // when strategy_config.json could not be loaded and bot_config fell back to
+  // built-in defaults - and that fallback is still reported as ok/OK. The panel
+  // cannot verify such a universe, so it must not present it as a confident
+  // "none".
+  function universeIsEmpty(cfg) {
+    const s = (cfg && cfg.symbols) || {};
+    const len = (k) => (Array.isArray(s[k]) ? s[k].length : 0);
+    return len("trade") === 0 && len("watch") === 0 && len("disabled") === 0;
+  }
+
+  // "none" is rendered ONLY when the backend says the config is readable, says
+  // the symbols were verified, and the list is genuinely empty inside a
+  // universe that is otherwise populated. Every other case is UNKNOWN.
   function symbolsFor(cfg, group) {
     if (cfg.ok !== true) { return UNKNOWN; }
-    const list = (cfg.symbols || {})[group] || [];
+    if (cfg.symbols_verified !== true) { return UNKNOWN; }
+    const symbols = cfg.symbols;
+    if (!symbols || typeof symbols !== "object") { return UNKNOWN; }
+    const list = symbols[group];
+    if (!Array.isArray(list)) { return UNKNOWN; }
+    if (universeIsEmpty(cfg)) { return UNKNOWN; }
     return list.length ? list.join(", ") : "none";
   }
 
   function renderConfig(cfg) {
     if (!cfg) { return; }
     const healthy = cfg.ok === true;
-    const status = cfg.status || (healthy ? "OK" : UNKNOWN);
+    // "Readable but unusable": the backend reports OK yet declares no symbols
+    // at all. Surfaced separately so it can never read as a healthy panel.
+    const degraded = healthy && universeIsEmpty(cfg);
+    const status = degraded
+      ? "OK - EMPTY SYMBOL UNIVERSE (unverifiable)"
+      : (cfg.status || (healthy ? "OK" : UNKNOWN));
 
     const pill = $("configStatus");
-    if (healthy) {
+    if (healthy && !degraded) {
       pill.classList.add("hidden");
       pill.textContent = "";
     } else {
       pill.classList.remove("hidden");
-      pill.textContent = "CONFIG UNREADABLE";
+      pill.textContent = degraded ? "CONFIG DEGRADED" : "CONFIG UNREADABLE";
     }
 
     const rows = [
-      ["config status", status, healthy ? "v-ok" : "v-bad"],
+      ["config status", status, (healthy && !degraded) ? "v-ok" : "v-bad"],
       ["trade symbols", symbolsFor(cfg, "trade")],
       ["watch symbols", symbolsFor(cfg, "watch")],
       ["disabled symbols", symbolsFor(cfg, "disabled")],
@@ -320,9 +346,16 @@
     if (!healthy && cfg.error) {
       rows.push(["config error", String(cfg.error), "v-bad"]);
     }
+    if (degraded) {
+      rows.push(["config warning",
+                 "no trade/watch/disabled symbols were reported; the symbol "
+                 + "universe could not be verified", "v-bad"]);
+    }
     renderKV($("config"), rows);
 
-    configHealthy = healthy;
+    // A degraded config is treated as unhealthy for caching, so every later
+    // poll re-checks it and a recovery is picked up immediately.
+    configHealthy = healthy && !degraded;
     configSignature = configKey(cfg);
   }
 

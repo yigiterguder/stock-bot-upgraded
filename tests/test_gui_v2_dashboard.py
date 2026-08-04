@@ -378,6 +378,20 @@ def test_unreadable_config_renders_unknown_not_none():
                 "UNKNOWN must take precedence over the empty-list fallback")
 
 
+def test_none_requires_a_backend_verified_symbol_universe():
+    """"none" is only honest when the backend positively verified the symbols."""
+    symbols_for = js_function("symbolsFor")
+    assert_true("cfg.symbols_verified !== true" in symbols_for,
+                "the verified flag must gate the symbol display: %s"
+                % symbols_for)
+    assert_true("Array.isArray(list)" in symbols_for,
+                "a non-list must never be rendered as a symbol list: %s"
+                % symbols_for)
+    assert_true("universeIsEmpty(cfg)" in symbols_for,
+                "a wholly empty universe must not render as a verified none: %s"
+                % symbols_for)
+
+
 def test_unreadable_config_is_visibly_marked():
     assert_true('id="configStatus"' in HTML,
                 "the config card needs a status marker")
