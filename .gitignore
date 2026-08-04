@@ -21,6 +21,9 @@ logs/
 paper_trade_state_stock.json
 paper_trade_state_stock_1h.json
 live_state_*.json
+# Legacy pre-Phase-1 safety latch. The live latch now lives outside the repo
+# (execution.broker_guard.state_dir); this guards the legacy path.
+runtime_safety_latch.json
 
 # Large/cache files
 cache_stock*.json
@@ -41,3 +44,8 @@ execution_journal_*.csv
 ai_relay/tasks/
 ai_relay/logs/
 ai_relay/STOP.lock
+
+# Desktop GUI build artifacts (PyInstaller)
+build/
+dist/
+StockBotControlPanel.spec

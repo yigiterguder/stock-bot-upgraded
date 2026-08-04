@@ -20,3 +20,9 @@ numpy>=1.26            # numeric backbone for pandas / analytics
 matplotlib>=3.8        # chart rendering (imported lazily)
 mplfinance>=0.12.10b0  # candlestick charts (imported lazily)
 plotly>=5.20           # interactive HTML reports (imported lazily)
+
+# --- desktop GUI (optional; not needed by the trading engine) -------------
+# Install with:
+#   .\.venv\Scripts\python.exe -m pip install pywebview pyinstaller
+pywebview
+pyinstaller

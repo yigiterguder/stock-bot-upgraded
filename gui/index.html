@@ -1,0 +1,99 @@
+<meta charset="utf-8">
+<div class="app">
+  <div id="paperBanner" class="paper-banner">
+    <span class="paper-banner__dot"></span>
+    <strong>PAPER MODE</strong>
+    <span class="paper-banner__sub">simulated orders only &mdash; no live trading control exists in this application</span>
+  </div>
+
+  <header class="header">
+    <div class="header__title">
+      <h1>Stock Bot Control Panel</h1>
+      <span id="strategyVersion" class="muted">&mdash;</span>
+    </div>
+    <div id="badges" class="badges">
+      <span class="badge badge--neutral" id="badgeMode">MODE: &hellip;</span>
+      <span class="badge badge--neutral" id="badgeGoLive">GO_LIVE: &hellip;</span>
+      <span class="badge badge--neutral" id="badgeBTier">B-TIER: &hellip;</span>
+      <span class="badge badge--neutral" id="badgeAuth">ALPACA AUTH: UNKNOWN</span>
+      <span class="badge badge--neutral" id="badgeBroker">BROKER: UNKNOWN</span>
+      <span class="badge badge--neutral" id="badgeProc">BOT: IDLE</span>
+      <span class="badge badge--neutral" id="badgeMarket">MARKET: UNKNOWN</span>
+    </div>
+  </header>
+
+  <section class="controls">
+    <button id="btnRun"      class="btn btn--primary">Run Paper Bot Once</button>
+    <button id="btnStop"     class="btn btn--danger" disabled>Stop Current Run</button>
+    <button id="btnAuth"     class="btn">Test Alpaca Authentication</button>
+    <button id="btnPytest"   class="btn">Run Pytest</button>
+    <button id="btnVerify"   class="btn">Run Verifiers</button>
+    <button id="btnRefresh"  class="btn">Refresh Status</button>
+    <button id="btnLogs"     class="btn">Open Logs Folder</button>
+  </section>
+
+  <div id="gateWarning" class="gate-warning hidden"></div>
+
+  <main class="grid">
+    <section class="card card--console">
+      <div class="card__head">
+        <h2>Bot Output</h2>
+        <div class="card__head-actions">
+          <label class="checkbox">
+            <input type="checkbox" id="autoScroll" checked> auto-scroll
+          </label>
+          <span id="consoleCount" class="muted">0 lines</span>
+          <button id="btnClear" class="btn btn--small">Clear Console</button>
+        </div>
+      </div>
+      <pre id="console" class="console" aria-live="polite"></pre>
+    </section>
+
+    <section class="card">
+      <div class="card__head"><h2>Last Run Summary</h2></div>
+      <dl id="summary" class="kv"></dl>
+    </section>
+
+    <section class="card">
+      <div class="card__head">
+        <h2>Configuration</h2>
+        <span class="pill pill--readonly">READ-ONLY</span>
+        <span id="configStatus" class="pill pill--alert hidden"></span>
+      </div>
+      <dl id="config" class="kv"></dl>
+    </section>
+
+    <section class="card">
+      <div class="card__head">
+        <h2>Launch Paths</h2>
+        <span class="pill pill--readonly">DIAGNOSTIC</span>
+      </div>
+      <dl id="paths" class="kv"></dl>
+    </section>
+
+    <section class="card">
+      <div class="card__head"><h2>Safety State</h2></div>
+      <dl id="safety" class="kv"></dl>
+      <div id="verifierBox" class="verifiers"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal__box">
+      <h3 id="modalTitle">Confirm</h3>
+      <p id="modalBody"></p>
+      <div class="modal__actions">
+        <button id="modalCancel" class="btn">Cancel</button>
+        <button id="modalOk" class="btn btn--primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span id="footerStatus" class="muted">initialising&hellip;</span>
+    <span class="muted">Credentials are never read, displayed, or logged by this panel.</span>
+  </footer>
+</div>
+
+<link rel="stylesheet" href="styles.css">
+<script src="app.js"></script>
