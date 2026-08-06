@@ -2795,6 +2795,87 @@ from orchestration.entry_flow import (  # noqa: E402  (re-export; keep names on 
     fill_pending_paper_order,
 )
 # ================ MAIN ENTRYPOINTS ================
+def _emit_telemetry_observations(candidates):
+    """Emit prospective bar observations. OBSERVATIONAL ONLY - never raises.
+
+    Called once per run, after every symbol's trading and safety work and after
+    the durable state save. Returns nothing any caller branches on.
+
+    For each candidate the active episode is derived by replaying the
+    authoritative JSONL, bound to the verified broker position by
+    client_order_id (symbol only narrows the candidates), and every completed,
+    not-yet-observed bar strictly after the entry fill is recorded. Any
+    ambiguity writes a bounded INCOMPLETE event and no excursion data.
+    """
+    if not candidates:
+        return
+    try:
+        from state import execution_telemetry as tel
+    except Exception as e:                       # noqa: BLE001 - observational
+        print(f"[TELEMETRY WARN] module unavailable: {type(e).__name__}")
+        return
+
+    try:
+        path = tel.telemetry_path()
+        state = tel.replay(path)
+        if state["corrupt_lines"]:
+            print(f"[TELEMETRY WARN] {len(state['corrupt_lines'])} corrupt "
+                  f"telemetry line(s) skipped; valid records retained")
+        if state["conflicting"]:
+            print(f"[TELEMETRY WARN] {len(state['conflicting'])} conflicting "
+                  f"episode(s) excluded from observation")
+    except Exception as e:                       # noqa: BLE001 - observational
+        print(f"[TELEMETRY WARN] replay failed: {type(e).__name__}")
+        return
+
+    for cand in candidates:
+        symbol = cand.get("symbol")
+        try:
+            episode, reason = tel.match_active_episode(
+                state["active"], symbol, cand.get("position_qty"),
+                cand.get("position_avg_entry"), cand.get("position_side"))
+            if episode is None:
+                # No active prospective episode (e.g. a position opened before
+                # instrumentation started) or an ambiguous match. Record the
+                # reason and fabricate nothing. NO_ACTIVE_EPISODE is the normal
+                # steady state for pre-instrumentation positions, so it is not
+                # written as an event.
+                if reason != "NO_ACTIVE_EPISODE":
+                    tel.safe_emit(path, tel.build_incomplete_record(
+                        symbol=symbol, reason_code=reason,
+                        bar_start=cand.get("run_time"),
+                        detail="observation skipped; no excursion recorded"))
+                    print(f"[TELEMETRY WARN] {symbol} observation skipped: {reason}")
+                continue
+
+            entry_ts = tel.parse_dt(episode.get("entry_timestamp"))
+            observed = set(episode.get("observed_bar_starts") or [])
+            semantics = cand.get("bar_semantics")
+            run_time = cand.get("run_time")
+            prev_close = tel.parse_dt(episode.get("last_observation"))
+
+            for bar in cand.get("candles") or []:
+                start, close = tel.normalize_bar(bar.get("date"), semantics)
+                if not tel.bar_is_eligible(start, close, entry_ts, run_time):
+                    continue
+                if tel._iso(start) in observed:
+                    continue                     # idempotent: already recorded
+                overnight = None
+                if prev_close is not None and start is not None:
+                    overnight = start.date() != prev_close.date()
+                tel.safe_emit(path, tel.build_observation_record(
+                    episode=episode, bar_start=start, bar_close=close,
+                    open_=bar.get("open"), high=bar.get("high"),
+                    low=bar.get("low"), close=bar.get("close"),
+                    data_source=cand.get("data_source"),
+                    data_freshness=cand.get("data_freshness"),
+                    overnight_boundary=overnight))
+                prev_close = start
+        except Exception as e:                   # noqa: BLE001 - observational
+            print(f"[TELEMETRY WARN] {symbol} observation failed: "
+                  f"{type(e).__name__}")
+
+
 def main():
     run_time = datetime.datetime.now(datetime.timezone.utc)
     print(f"\n[RUN TIME UTC] {run_time.isoformat()}")
@@ -3070,6 +3151,12 @@ def main():
             )
 
     symbol_summaries = []
+    # Prospective telemetry candidates. Collected WITHOUT filesystem I/O as
+    # soon as a verified position and completed-bar inputs coexist, so an early
+    # continue/branch later in the symbol's processing cannot lose the
+    # observation. Every candidate is processed once, after the loop and after
+    # save_paper_trade_state(state).
+    telemetry_candidates = []
 
     for symbol in live_symbols:
         print(f"\nRunning LIVE 1h signal for: {symbol}")
@@ -3191,6 +3278,32 @@ def main():
         ema200 = ema200s[i]
         rsi = rsis[i]
         atr = atrs[i]
+
+        # ---- Prospective telemetry: COLLECT ONLY (no filesystem I/O) -----
+        # A verified broker position and the completed-bar series coexist here,
+        # which is the earliest safe point. Nothing is written now: the record
+        # is queued and emitted once, after every symbol's trading and safety
+        # work and after the durable state save. Collecting here means a later
+        # continue/branch cannot silently drop the observation.
+        try:
+            if alpaca_position is not None:
+                telemetry_candidates.append({
+                    "symbol": symbol,
+                    "candles": candles,
+                    "bar_semantics": bar_semantics,
+                    "run_time": run_time,
+                    "position_qty": getattr(alpaca_position, "qty", None),
+                    "position_avg_entry": getattr(
+                        alpaca_position, "avg_entry_price", None),
+                    "position_side": getattr(alpaca_position, "side", None),
+                    "data_source": DATA_SOURCE,
+                    "data_freshness": (
+                        "valid" if freshness.get("data_is_valid_for_signal")
+                        else "stale"),
+                })
+        except Exception as _e:                  # noqa: BLE001 - observational
+            print(f"[TELEMETRY WARN] {symbol} observation not collected: "
+                  f"{type(_e).__name__}")
 
         # `candle_time` is the bar START label (yfinance default); the
         # bar's actual close time is signal_bar_close. Print both so the
@@ -3630,6 +3743,13 @@ def main():
         f"pending_orders={list(state['pending_orders'].keys())} "
         f"last_submitted={state['last_submitted_bar_time']}"
     )
+
+    # ---- Prospective telemetry: THE single emit point --------------------
+    # All telemetry filesystem I/O for the run happens here - after every
+    # symbol's trading and safety work and after the durable state save. It is
+    # fully bounded: nothing below can raise into the run, and no value here is
+    # used for any trading decision.
+    _emit_telemetry_observations(telemetry_candidates)
 
     print("\n=== RUN SUMMARY (1h) ===")
     submitted_syms = [s["symbol"] for s in symbol_summaries if s["order_submitted"]]

@@ -969,6 +969,73 @@ def _reconcile(
 
 # ---- main --------------------------------------------------------------
 
+def _finalize_telemetry_closures(out_path: str) -> None:
+    """Close prospective telemetry episodes whose trade is now persisted.
+
+    OBSERVATIONAL ONLY - never raises, never touches the CSV, never changes the
+    exporter's exit code.
+
+    Reconciles ALL persisted rows against the active episodes derived from the
+    telemetry JSONL, not just this run's ``new_rows``. That is what recovers the
+    case where the CSV append succeeded on an earlier run but telemetry
+    finalization failed: the row is correctly deduped out of ``new_rows``, yet
+    its episode is still open. The deterministic CLOSURE event_id makes a
+    repeated finalization a no-op.
+
+    Historical trades that never had a prospective ENTRY event have no active
+    episode, so no synthetic closure is ever emitted for them.
+    """
+    try:
+        from state import execution_telemetry as tel
+    except Exception as e:  # noqa: BLE001 - observational
+        print(f"[TELEMETRY WARN] module unavailable: {type(e).__name__}",
+              file=sys.stderr)
+        return
+
+    try:
+        path = tel.telemetry_path()
+        if not os.path.isfile(path):
+            return                       # nothing instrumented yet
+        state = tel.replay(path)
+        if not state["active"]:
+            return
+        if state["corrupt_lines"]:
+            print(f"[TELEMETRY WARN] {len(state['corrupt_lines'])} corrupt "
+                  f"telemetry line(s) skipped", file=sys.stderr)
+
+        rows_by_id: Dict[str, dict] = {}
+        with open(out_path, "r", newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                for key in ("client_order_id", "entry_order_id"):
+                    val = (row.get(key) or "").strip()
+                    if val:
+                        rows_by_id.setdefault(val, row)
+
+        for coid, episode in list(state["active"].items()):
+            row = rows_by_id.get(coid) or rows_by_id.get(
+                str(episode.get("entry_order_id") or ""))
+            if row is None:
+                continue                 # still open - not an error
+            tel.safe_emit(path, tel.build_closure_record(
+                client_order_id=coid,
+                entry_order_id=episode.get("entry_order_id"),
+                episode=episode,
+                exit_order_id=(row.get("exit_order_id") or "").strip() or None,
+                exit_timestamp=row.get("closed_at"),
+                exit_reason=row.get("exit_reason"),
+                exit_fill=row.get("exit_price"),
+                sl=row.get("sl_price"),
+                tp=row.get("tp_price"),
+                qty=row.get("qty"),
+                realized_pnl=row.get("realized_pnl"),
+                realized_r=row.get("r_multiple"),
+                opened_at=row.get("opened_at"),
+            ), warn=lambda m: print(m, file=sys.stderr))
+    except Exception as e:  # noqa: BLE001 - observational
+        print(f"[TELEMETRY WARN] closure reconciliation failed: "
+              f"{type(e).__name__}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Export closed trades to CSV (append-only)")
     p.add_argument("--days", type=int, default=14,
@@ -1034,6 +1101,12 @@ def main(argv=None) -> int:
 
     if new_rows:
         _append_rows(args.out, new_rows)
+
+    # ---- Prospective telemetry closure (OBSERVATIONAL ONLY) --------------
+    # Runs only AFTER the authoritative CSV append returned without raising.
+    # Fully bounded: it cannot alter a CSV row, the exit code, or any
+    # subsequent processing.
+    _finalize_telemetry_closures(args.out)
 
     print(
         f"[export] appended {len(new_rows)} new closed trades to {args.out}\n"

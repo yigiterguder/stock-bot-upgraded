@@ -69,6 +69,11 @@ PROTECTED_ARTIFACTS = (
     "strategy_config.json",
     "bot_config.py",
     "execution_journal_stock_1h_v1.csv",
+    # Phase 1A prospective telemetry. Currently ABSENT in a fresh checkout, and
+    # fingerprint() treats "missing" as a distinct state, so a test that
+    # created it would be caught immediately. Once production operation writes
+    # it, the same guard preserves it byte-for-byte.
+    "execution_telemetry_stock_1h_v1.jsonl",
 )
 
 # The modules that were leaking. Kept explicit so a regression names itself.
@@ -233,6 +238,22 @@ def test_guard_detects_deletion(tmp_path):
     changes = diff_snapshots(before, snapshot(tmp_path, ("bot_config.py",)))
     assert_true(changes and "DELETED" in changes[0],
                 "deletion must be detected: %r" % (changes,))
+
+
+def test_telemetry_artifact_is_guarded_including_the_missing_case():
+    """The Phase 1A telemetry log must be protected even while absent."""
+    name = "execution_telemetry_stock_1h_v1.jsonl"
+    assert_true(name in PROTECTED_ARTIFACTS,
+                "the telemetry log must be a protected artifact")
+    state = fingerprint(ROOT / name)
+    assert_true(state == (False, None, None) or state[0] is True,
+                "fingerprint must express present/absent distinctly: %r" % (state,))
+    # A test or verifier that CREATED it would register as a change.
+    before = {name: (False, None, None)}
+    after = {name: (True, 10, "deadbeef")}
+    changes = diff_snapshots(before, after)
+    assert_true(changes and "CREATED" in changes[0],
+                "creating the telemetry log must be detected: %r" % changes)
 
 
 def test_guard_covers_every_required_artifact():

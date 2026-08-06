@@ -89,6 +89,15 @@ class Env:
         self._saved_paper_state = _paper_state.PAPER_TRADE_STATE_FILE
         _paper_state.PAPER_TRADE_STATE_FILE = str(
             self.tmp / "paper_trade_state_stock_1h.json")
+        # Redirect prospective telemetry. The entry hook in
+        # orchestration/entry_flow.py resolves its path through
+        # execution_telemetry.telemetry_path(), which reads the module global.
+        # Without this, a test reaching the submitted_protected return would
+        # append a fixture ENTRY to the PRODUCTION telemetry log.
+        from state import execution_telemetry as _telemetry
+        self._telemetry_mod = _telemetry
+        self._saved_telemetry = _telemetry.TELEMETRY_FILE
+        _telemetry.TELEMETRY_FILE = str(self.tmp / "execution_telemetry_test.jsonl")
         return self
 
     def __exit__(self, *exc):
@@ -97,6 +106,7 @@ class Env:
         bg._HELD_DEPTH.clear()
         self._journal_mod.EXECUTION_LOG_FILE = self._saved_journal
         self._paper_state_mod.PAPER_TRADE_STATE_FILE = self._saved_paper_state
+        self._telemetry_mod.TELEMETRY_FILE = self._saved_telemetry
         if self._saved is None:
             os.environ.pop("STOCK_BOT_STATE_DIR", None)
         else:

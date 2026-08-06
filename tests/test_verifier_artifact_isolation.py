@@ -62,6 +62,9 @@ PROTECTED_ARTIFACTS = (
     "closed_trades.csv",
     "strategy_config.json",
     "bot_config.py",
+    # Phase 1A prospective telemetry, including the currently-missing case:
+    # a verifier that CREATED this file would be reported as a change.
+    "execution_telemetry_stock_1h_v1.jsonl",
 )
 
 FORMERLY_LEAKING_VERIFIERS = (

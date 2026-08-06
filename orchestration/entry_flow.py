@@ -989,6 +989,53 @@ def fill_pending_paper_order(state, symbol, candle):
         return _critical("unknown_protection_classification",
                          f"classification={prot}")
 
+    # ---- Prospective telemetry (OBSERVATIONAL ONLY) ---------------------
+    # Placed here deliberately: this is the ONLY terminal path where the
+    # submission succeeded, durable state persisted inside the mutation lock,
+    # ORDER_SUBMITTED was journalled, the parent status poll completed, and a
+    # live protective stop was VERIFIED. Every emergency / unknown-state branch
+    # has already returned above, so no telemetry I/O can precede or delay
+    # parent reconciliation, stop protection or any broker-safety operation.
+    #
+    # The call is fully bounded: it returns a bool nothing branches on, cannot
+    # raise, and cannot alter the return value below.
+    try:
+        from state import execution_telemetry as _telemetry
+        _entry_fill = None
+        try:
+            _entry_fill = float(getattr(verify_pos, "avg_entry_price", None))
+        except (TypeError, ValueError):
+            _entry_fill = entry_price
+        _meta = (pending.get("metadata", {}) if pending else {}) or {}
+        _telemetry.safe_emit(
+            _telemetry.telemetry_path(),
+            _telemetry.build_entry_record(
+                client_order_id=client_order_id,
+                entry_order_id=parent_order_id,
+                tp_order_id=tp_order_id,
+                sl_order_id=sl_order_id,
+                symbol=symbol,
+                side=direction,
+                qty=qty,
+                entry_fill=_entry_fill,
+                sl=sl_price,
+                tp=tp_price,
+                risk_per_share=(abs(entry_price - sl_price)
+                                if entry_price is not None and sl_price is not None
+                                else None),
+                entry_timestamp=datetime.datetime.now(datetime.timezone.utc),
+                signal_timestamp=(pending.get("signal_date") if pending else None),
+                setup_rank=(pending.get("setup_rank") if pending else None),
+                atr_at_signal=(pending.get("atr_at_signal") if pending else None),
+                atr_regime=_meta.get("atr_regime"),
+                data_source=_meta.get("data_source"),
+                session_bucket=_meta.get("session_bucket"),
+            ),
+        )
+    except Exception as _e:                      # noqa: BLE001 - observational
+        print(f"[TELEMETRY WARN] {symbol} entry telemetry skipped: "
+              f"{type(_e).__name__}")
+
     return {
         "status": "submitted_protected",
         "protection": prot,

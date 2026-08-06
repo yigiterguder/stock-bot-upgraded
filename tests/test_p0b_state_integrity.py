@@ -95,11 +95,21 @@ class Env:
         _journal.EXECUTION_LOG_FILE = str(self.tmp / "execution_journal_test.csv")
         self._cwd = os.getcwd()
         os.chdir(self.tmp)                # paper state file lands in tmp
+        # Redirect prospective telemetry. The entry hook in
+        # orchestration/entry_flow.py resolves its path through
+        # execution_telemetry.telemetry_path(), which reads the module global.
+        # Without this, a test reaching the submitted_protected return would
+        # append a fixture ENTRY to the PRODUCTION telemetry log.
+        from state import execution_telemetry as _telemetry
+        self._telemetry_mod = _telemetry
+        self._saved_telemetry = _telemetry.TELEMETRY_FILE
+        _telemetry.TELEMETRY_FILE = str(self.tmp / "execution_telemetry_test.jsonl")
         eb.bootstrap({"pending_orders": {}})
         return self
 
     def __exit__(self, *exc):
         os.chdir(self._cwd)
+        self._telemetry_mod.TELEMETRY_FILE = self._saved_telemetry
         safety_latch._ENGAGED_BY_PATH.clear()
         safety_latch.LEGACY_LATCH_PATH = self._saved_legacy
         bg._HELD_DEPTH.clear()
