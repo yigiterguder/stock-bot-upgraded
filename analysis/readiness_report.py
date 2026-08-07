@@ -249,11 +249,25 @@ def render_readiness_markdown(payload: Optional[dict], cfg: dict,
     lines += _rank_table(payload, cfg)
     lines.append("")
 
-    # B-tier observation-only summary
+    # B-tier execution summary.
+    #
+    # The qualifier states what B-tier execution actually IS right now. It used
+    # to read "(signals are logged, not traded)", which was true only while
+    # b_tier_trade_enabled was false; once B-tier began executing in paper that
+    # line asserted the opposite of reality.
+    #
+    # "paper execution" is deliberately narrow: enabling B-tier for PAPER is not
+    # approval to trade it live. Live eligibility is a separate decision owned by
+    # the per_rank_gates.B.enabled gate, which this line does not describe and
+    # must never be read as satisfying.
     b_metrics = ((payload or {}).get("per_rank") or {}).get("B")
     lines += ["## B-tier (observation-only)", ""]
     b_exec_enabled = bool(live_gates._get(cfg, "execution", "b_tier_trade_enabled", default=False))
-    lines.append(f"- execution enabled: **{'yes' if b_exec_enabled else 'no'}** (signals are logged, not traded)")
+    lines.append(
+        "- execution enabled: **yes** (paper execution; not approved for live)"
+        if b_exec_enabled else
+        "- execution enabled: **no**"
+    )
     if b_metrics:
         lines.append(
             f"- observed: trades={b_metrics.get('trades')} "
