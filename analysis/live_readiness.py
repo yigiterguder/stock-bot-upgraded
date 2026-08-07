@@ -235,6 +235,10 @@ def compute_readiness(trades, *, source_report: str = "",
                       scope: str = "full_history",
                       canonical_since: Optional[datetime.datetime] = None,
                       canonical_since_reason: str = "",
+                      epoch_id: str = "",
+                      epoch_since: str = "",
+                      epoch_target_r_eligible_trades: int = 100,
+                      epoch_allowed_setup_ranks=("A", "B"),
                       now: Optional[datetime.datetime] = None) -> dict:
     """Build the readiness payload from CLOSED trades only.
 
@@ -244,6 +248,21 @@ def compute_readiness(trades, *, source_report: str = "",
     `trades` and `r_eligible_trades` are computed WITHIN the window only, so R
     coverage is not weakened: every in-window trade must still have a valid R.
     expectancy_r is averaged over the in-window eligible set only.
+
+    STRATEGY EPOCH (Stage 2A blocker 1). When `epoch_id` is configured, an
+    additive ``current_strategy_epoch`` block is attached and
+    ``authoritative_scope`` is set to ``"current_strategy_epoch"``. The gate
+    then judges THAT BLOCK for every strategy-performance decision.
+
+    The top-level canonical metrics above are retained UNCHANGED as diagnostic
+    compatibility fields (the GUI analytics reader cross-checks them against
+    analytics_summary.json). They are no longer the performance authority.
+
+    The epoch block is computed over the FULL closed-trade set, not the
+    canonical window: epoch membership is decided by the epoch's own
+    activation timestamp, and applying canonical_since first could only ever
+    remove trades that the epoch filter would keep. The two scopes answer
+    different questions and are never composed.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
 
@@ -257,6 +276,26 @@ def compute_readiness(trades, *, source_report: str = "",
     expectancy_r = (sum(rs) / len(rs)) if rs else 0.0
     pnls = _sorted_pnls_by_close(in_window)
     pf = profit_factor(rs)  # R-based, consistent with expectancy_r
+
+    # ---- additive current-strategy-epoch block --------------------------
+    # Built over ALL trades (see docstring). Absent when no epoch is
+    # configured, in which case authoritative_scope stays canonical and the
+    # gate keeps its pre-epoch behavior.
+    epoch_block = None
+    authoritative_scope = scope
+    if str(epoch_id or "").strip():
+        from analysis import strategy_epoch as _epoch
+        epoch_block = _epoch.compute_epoch_readiness(
+            trades,
+            epoch_id=epoch_id,
+            epoch_since=epoch_since,
+            target_r_eligible_trades=epoch_target_r_eligible_trades,
+            allowed_ranks=tuple(epoch_allowed_setup_ranks or ()),
+            start_equity=start_equity,
+            now=now,
+        )
+        authoritative_scope = "current_strategy_epoch"
+
     return {
         "trades": len(in_window),
         "r_eligible_trades": len(rs),
@@ -269,6 +308,12 @@ def compute_readiness(trades, *, source_report: str = "",
         "per_symbol": compute_per_symbol(in_window, start_equity=start_equity),
         "per_rank": compute_per_rank(in_window, start_equity=start_equity),
         "scope": scope,
+        # WHICH scope the live gate must judge. When this says
+        # current_strategy_epoch, every strategy-performance gate input comes
+        # from current_strategy_epoch below and the top-level metrics are
+        # diagnostic compatibility fields only.
+        "authoritative_scope": authoritative_scope,
+        "current_strategy_epoch": epoch_block,
         "canonical_since": canonical_since.isoformat() if canonical_since else None,
         "canonical_since_reason": canonical_since_reason,
         "excluded_pre_since_trades": excluded,
@@ -282,6 +327,10 @@ def write_live_readiness(trades, out_path: str, *, source_report: str = "",
                          scope: str = "full_history",
                          canonical_since: Optional[datetime.datetime] = None,
                          canonical_since_reason: str = "",
+                         epoch_id: str = "",
+                         epoch_since: str = "",
+                         epoch_target_r_eligible_trades: int = 100,
+                         epoch_allowed_setup_ranks=("A", "B"),
                          now: Optional[datetime.datetime] = None) -> Optional[dict]:
     """Atomically write the readiness JSON (tmp + fsync + os.replace).
 
@@ -297,7 +346,10 @@ def write_live_readiness(trades, out_path: str, *, source_report: str = "",
     payload = compute_readiness(
         trades, source_report=source_report, start_equity=start_equity,
         scope=scope, canonical_since=canonical_since,
-        canonical_since_reason=canonical_since_reason, now=now,
+        canonical_since_reason=canonical_since_reason,
+        epoch_id=epoch_id, epoch_since=epoch_since,
+        epoch_target_r_eligible_trades=epoch_target_r_eligible_trades,
+        epoch_allowed_setup_ranks=epoch_allowed_setup_ranks, now=now,
     )
 
     out_dir = os.path.dirname(out_path) or "."
@@ -322,6 +374,14 @@ def write_live_readiness(trades, out_path: str, *, source_report: str = "",
             pass
         return None
 
+    _ep = payload.get("current_strategy_epoch") or {}
+    if _ep:
+        print(f"[READINESS] authoritative_scope={payload['authoritative_scope']} "
+              f"epoch={_ep.get('strategy_epoch_id')} "
+              f"epoch_trades={_ep.get('trades')} "
+              f"epoch_r_eligible={_ep.get('r_eligible_trades')}"
+              f"/{_ep.get('target_r_eligible_trades')} "
+              f"remaining={_ep.get('remaining_r_eligible_trades')}")
     print(f"[READINESS] wrote {out_path} scope={payload['scope']} "
           f"trades={payload['trades']} r_eligible={payload['r_eligible_trades']} "
           f"excluded_pre_since={payload['excluded_pre_since_trades']} "

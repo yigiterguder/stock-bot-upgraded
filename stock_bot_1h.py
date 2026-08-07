@@ -101,6 +101,12 @@ from bot_config import (  # noqa: E402  (re-export; keep names on this module)
     ATR_PERIOD, STOP_LOSS_ATR_MULT, TAKE_PROFIT_ATR_MULT,
     SLIPPAGE_PCT, MIN_SLIPPAGE, MAX_ENTRY_DRIFT_PCT, MAX_ENTRY_DRIFT_ATR,
     MAX_PENDING_AGE_HOURS, B_TIER_SIZE_MULT, B_TIER_TRADE_ENABLED,
+    # Strategy epoch. Re-exported so orchestration/entry_flow.py and the
+    # readiness gate resolve the SAME identity the config seam owns; without
+    # these names their getattr(_b, ...) lookups silently fell back to "".
+    STRATEGY_EPOCH_ID, STRATEGY_EPOCH_SINCE_UTC,
+    STRATEGY_EPOCH_TARGET_R_ELIGIBLE_TRADES, STRATEGY_EPOCH_ALLOWED_SETUP_RANKS,
+    STRATEGY_EPOCH_CONFIG_IDENTITY, strategy_epoch_config_identity,
     USE_EMA_SLOPE_FILTER, EMA_SLOPE_LOOKBACK, USE_EMA_RETEST_FILTER,
     RSI_BUY_LOW, RSI_BUY_HIGH, RSI_SELL_LOW, RSI_SELL_HIGH,
     EARLY_EXIT_RSI_BUY, EARLY_EXIT_RSI_SELL,
@@ -197,6 +203,84 @@ def load_live_readiness_stats(path=LIVE_READINESS_FILE):
     return data if isinstance(data, dict) else None
 
 
+def _resolve_performance_stats(stats):
+    """Pick the scope every strategy-performance gate must judge. Pure.
+
+    Returns ``(performance_stats, reasons)``. When the payload declares
+    ``authoritative_scope == "current_strategy_epoch"``, the returned bundle is
+    the ``current_strategy_epoch`` BLOCK — so trades, r_eligible_trades,
+    expectancy_r, profit_factor, win_rate, max_drawdown_pct,
+    max_consecutive_losses, per_symbol and per_rank all come from ONE scope.
+    Scopes are never mixed: no gate may pair an epoch trade count with a
+    canonical profit factor, streak, per-rank or per-symbol structure.
+
+    FAIL CLOSED. A payload that claims epoch authority but carries a missing,
+    malformed, mismatched or data-quality-failing block returns ``None`` plus
+    reasons — it NEVER falls back to the canonical statistics, because falling
+    back would silently authorize live trading on the wrong strategy's numbers.
+    """
+    declared = stats.get("authoritative_scope")
+    block = stats.get("current_strategy_epoch")
+
+    if declared != "current_strategy_epoch":
+        # A payload carrying an epoch block but not declaring epoch authority
+        # has been downgraded (hand-edited, or written by a mismatched
+        # analyzer). Refuse rather than quietly judging canonical numbers.
+        if block is not None:
+            return None, [
+                "epoch_authority_downgraded: current_strategy_epoch block "
+                f"present but authoritative_scope={declared!r}"
+            ]
+        if declared is not None:
+            return None, [
+                f"authoritative_scope={declared!r} is not a recognized "
+                "authority (expected 'current_strategy_epoch')"
+            ]
+        # Legacy payload with no epoch concept at all: canonical authority.
+        return stats, []
+
+    if not isinstance(block, dict):
+        return None, [
+            "authoritative_scope=current_strategy_epoch but the "
+            f"current_strategy_epoch block is {type(block).__name__}, not a dict"
+        ]
+    if block.get("scope") != "current_strategy_epoch":
+        return None, [
+            f"current_strategy_epoch block has scope={block.get('scope')!r}"
+        ]
+
+    reasons = []
+    block_epoch = str(block.get("strategy_epoch_id") or "").strip()
+    if not block_epoch:
+        reasons.append("current_strategy_epoch block carries no strategy_epoch_id")
+    elif block_epoch != str(STRATEGY_EPOCH_ID or "").strip():
+        reasons.append(
+            f"epoch_mismatch: readiness was computed for {block_epoch!r} but "
+            f"the bot is configured for {STRATEGY_EPOCH_ID!r}"
+        )
+
+    # Epoch-scope data-quality failures (unknown setup rank, R-ineligible
+    # epoch trades) block live outright: the A+B sample would not be the
+    # sample the gate believes it is.
+    dq = block.get("data_quality_failures")
+    if not isinstance(dq, list):
+        reasons.append("current_strategy_epoch.data_quality_failures missing/malformed")
+    else:
+        reasons.extend(f"epoch_data_quality: {d}" for d in dq)
+
+    # Every gate-relevant key must be PRESENT. A missing key would otherwise
+    # read as None downstream and could be misread as "not applicable".
+    for key in ("trades", "r_eligible_trades", "expectancy_r", "profit_factor",
+                "win_rate", "max_drawdown_pct", "max_consecutive_losses",
+                "per_symbol", "per_rank"):
+        if key not in block:
+            reasons.append(f"current_strategy_epoch.{key} missing")
+
+    if reasons:
+        return None, reasons
+    return block, []
+
+
 def evaluate_live_readiness(stats, now=None):
     """Decide whether live ENTRIES meet the pre-live bar. Pure / testable.
 
@@ -205,15 +289,32 @@ def evaluate_live_readiness(stats, now=None):
     staleness guard on generated_at_utc. Returns ``(ok, reasons)``.
     Fail-closed: missing, incomplete, or STALE stats => not ready.
     Protective/exit orders are NOT gated by this; only new entries are.
+
+    SCOPE SEPARATION. Strategy-PERFORMANCE gates (trade count, R coverage,
+    expectancy, profit factor, drawdown, loss streak, per-symbol, per-rank) are
+    evaluated against `perf` — the current-strategy-epoch block when the
+    payload declares epoch authority. FILE-level gates (scope label, documented
+    exclusions, staleness) stay on the payload itself, because they describe
+    the readiness FILE rather than a strategy's performance.
     """
     if not isinstance(stats, dict):
         return False, ["no readiness stats available (run analyzer to produce "
                        f"{LIVE_READINESS_FILE})"]
 
     reasons = []
-    n = stats.get("trades")
-    exp = stats.get("expectancy_r")
-    dd = stats.get("max_drawdown_pct")
+
+    # Resolve the authoritative performance scope FIRST. perf is None when the
+    # payload claims epoch authority but cannot support it — every
+    # performance gate below then fails closed on missing values rather than
+    # reading canonical numbers.
+    perf, scope_reasons = _resolve_performance_stats(stats)
+    reasons.extend(scope_reasons)
+    if perf is None:
+        perf = {}
+
+    n = perf.get("trades")
+    exp = perf.get("expectancy_r")
+    dd = perf.get("max_drawdown_pct")
 
     if not isinstance(n, (int, float)) or n < MIN_TRADES_BEFORE_LIVE:
         reasons.append(f"trades={n} < required {MIN_TRADES_BEFORE_LIVE}")
@@ -227,8 +328,9 @@ def evaluate_live_readiness(stats, now=None):
         )
 
     # Complete R coverage: every closed trade must contribute a valid R, else
-    # expectancy_r was computed over a subset and is not trustworthy.
-    r_elig = stats.get("r_eligible_trades")
+    # expectancy_r was computed over a subset and is not trustworthy. Evaluated
+    # in the AUTHORITATIVE scope, so epoch trades are covered by epoch R.
+    r_elig = perf.get("r_eligible_trades")
     if (not isinstance(r_elig, (int, float))
             or not isinstance(n, (int, float))
             or r_elig != n):
@@ -280,8 +382,16 @@ def evaluate_live_readiness(stats, now=None):
     # Profit factor, max consecutive losses, per-symbol positive expectancy,
     # and per-setup-rank readiness (incl. B-tier-must-stay-disabled). These
     # only ADD reasons; they never relax the checks above.
+    # `perf` is the authoritative scope, so profit factor, loss streak,
+    # per-symbol and per-rank evidence all come from the epoch block when the
+    # epoch is authoritative. live_gates is unchanged: it receives a bundle in
+    # the schema it already expects, just built over the correct sample.
+    # NOTE: the B-rank-disabled gate inside evaluate_extended_gate is untouched
+    # and still blocks live while per_rank_gates.B.enabled is false — an A+B
+    # epoch is expected to remain LIVE BLOCKED by it until a separate,
+    # explicit decision. That is intentional.
     try:
-        ext = live_gates.evaluate_extended_gate(stats, _CFG)
+        ext = live_gates.evaluate_extended_gate(perf, _CFG)
         reasons.extend(live_gates.render_failures(ext))
     except Exception as e:
         reasons.append(f"extended_gate_error:{type(e).__name__}:{e}")
@@ -3648,7 +3758,16 @@ def main():
                 elif state["last_submitted_bar_time"].get(symbol) == candle_time:
                     queue_skip_reason = f"already submitted on this bar ({candle_time})"
                 else:
-                    queue_pending_paper_order(state, symbol, setup, candle_time)
+                    # Freeze the CURRENT strategy identity into the pending
+                    # record. The bot owns the strategy context; paper_state
+                    # only persists what it is handed. A config change while
+                    # this order waits to fill can no longer re-stamp it.
+                    queue_pending_paper_order(
+                        state, symbol, setup, candle_time,
+                        strategy_epoch_id=STRATEGY_EPOCH_ID,
+                        strategy_epoch_since_utc=STRATEGY_EPOCH_SINCE_UTC,
+                        config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY,
+                    )
                     slots_used += 1
                     projected_notional = setup["entry"] * setup["position_size"]
                     current_total_exposure += projected_notional

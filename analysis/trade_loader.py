@@ -67,6 +67,12 @@ class Trade:
     data_source: str = ""
     signal_bar_time: str = ""
     signal_bar_close_time: str = ""
+    # ---- strategy epoch (prospective only) ----
+    # Default "" so every historical closed_trades.csv - including files
+    # written before the column existed - still loads. A blank epoch matches
+    # NO epoch, so pre-epoch trades are excluded from current-epoch readiness
+    # fail-closed rather than being absorbed into it.
+    strategy_epoch_id: str = ""
 
     @property
     def opened_dt(self) -> Optional[datetime.datetime]:
@@ -137,6 +143,7 @@ def load_trades(closed_csv_path: str) -> List[Trade]:
                 data_source=(r.get("data_source") or "").strip(),
                 signal_bar_time=(r.get("signal_bar_time") or "").strip(),
                 signal_bar_close_time=(r.get("signal_bar_close_time") or "").strip(),
+                strategy_epoch_id=(r.get("strategy_epoch_id") or "").strip(),
             ))
         except Exception:
             continue

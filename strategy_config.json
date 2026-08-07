@@ -24,7 +24,7 @@
     "max_entry_drift_atr": 0.75,
     "max_pending_age_hours": 6,
     "b_tier_size_mult": 0.25,
-    "b_tier_trade_enabled": false
+    "b_tier_trade_enabled": true
   },
 
   "filters": {
@@ -103,6 +103,11 @@
 
   "readiness": {
     "canonical_since": "2026-04-28T00:00:00Z",
-    "canonical_since_reason": "Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics."
+    "canonical_since_reason": "Exclude pre-journaling/manual legacy trades (e.g. the AAPL SELL opened 2026-04-22, manual_flatten, no recoverable SL) from the live-readiness window. These trades have no bot-managed stop and therefore no honest R; they are kept in closed_trades.csv but excluded from the canonical readiness metrics.",
+    "strategy_epoch_id": "A_PLUS_B_PAPER_V1",
+    "strategy_epoch_since_utc": "2026-08-06T22:18:52Z",
+    "strategy_epoch_target_r_eligible_trades": 100,
+    "strategy_epoch_allowed_setup_ranks": ["A", "B"],
+    "strategy_epoch_reason": "B-tier execution eligibility changed false -> true, so A-tier and B-tier now execute together as one combined strategy. Readiness for the combined strategy therefore starts a fresh 100 R-eligible-trade sample: no pre-epoch trade counts toward it. canonical_since is untouched and keeps its own meaning (historical/data-quality eligibility). Any future change to signal rules, risk, the B-tier multiplier, stop/TP geometry, the symbol universe or execution eligibility requires a NEW epoch id."
   }
 }

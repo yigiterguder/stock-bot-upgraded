@@ -257,7 +257,10 @@ def quarantine_pending_entries(state, reason, *, saver=None):
     return {"quarantined": sorted(pending), "persisted": persisted, "reason": str(reason)}
 
 
-def queue_pending_paper_order(state, symbol, setup, signal_time):
+def queue_pending_paper_order(state, symbol, setup, signal_time, *,
+                              strategy_epoch_id="",
+                              strategy_epoch_since_utc="",
+                              config_identity=""):
     """Queue a pending entry ATOMICALLY with the latch + generation state.
 
     P0-B: the latch check, the generation read, the pending creation and the
@@ -268,13 +271,29 @@ def queue_pending_paper_order(state, symbol, setup, signal_time):
     Broker account identity is deliberately NOT required to queue - the
     environment lock is sufficient, and an engaged identity-less or foreign
     latch still blocks fail-closed via entry_block_reasons().
+
+    STRATEGY SNAPSHOT (Stage 2A blocker 2): the epoch identity is SUPPLIED BY
+    THE CALLER and frozen into the pending record here. This module is the
+    persistence layer; it deliberately never reads the strategy configuration
+    and never imports the config seam - it persists exactly what it was handed,
+    nothing more. Omitting the snapshot yields blanks, which match no epoch
+    (fail closed for readiness membership) and never inherit whatever config
+    happens to be current later.
     """
     from execution import broker_guard
     with broker_guard.mutation_lock(broker_guard._safe_environment()):
-        return _queue_pending_paper_order_locked(state, symbol, setup, signal_time)
+        return _queue_pending_paper_order_locked(
+            state, symbol, setup, signal_time,
+            strategy_epoch_id=strategy_epoch_id,
+            strategy_epoch_since_utc=strategy_epoch_since_utc,
+            config_identity=config_identity,
+        )
 
 
-def _queue_pending_paper_order_locked(state, symbol, setup, signal_time):
+def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
+                                      strategy_epoch_id="",
+                                      strategy_epoch_since_utc="",
+                                      config_identity=""):
     # Never schedule a future entry while the safety latch is engaged.
     # Scheduling is a risk-increasing act even though no order reaches the
     # broker yet, because the intent persists across restarts. Re-read from
@@ -308,6 +327,14 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time):
         return False
 
     metadata = setup.get("metadata", {}) or {}
+    # Immutable strategy identity, frozen at QUEUE time from the caller-supplied
+    # snapshot. A pending order can live up to max_pending_age_hours before it
+    # fills; reading the epoch at fill time would stamp the trade with whatever
+    # config happened to be current THEN, even though it was planned under the
+    # old one. Epoch membership is fixed by the plan, never inferred later.
+    epoch_id = str(strategy_epoch_id or "")
+    epoch_since = str(strategy_epoch_since_utc or "")
+    epoch_config_identity = str(config_identity or "")
     state["pending_orders"][symbol] = {
         "direction": setup["direction"],
         "signal_date": signal_time,
@@ -320,6 +347,16 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time):
         # P0: generation barrier stamp. Execution requires an EXACT match, so an
         # entry queued before a safety event can never fire after one.
         "entry_generation": generation,
+        # ---- frozen strategy identity (descriptive; never an execution gate) --
+        # strategy_epoch_since_utc is the EPOCH ACTIVATION time (when the
+        # strategy identity began); strategy_epoch_queued_at_utc is when THIS
+        # record was queued. They are different timestamps and must not be
+        # conflated.
+        "strategy_epoch_id": epoch_id,
+        "strategy_epoch_since_utc": epoch_since,
+        "config_identity": epoch_config_identity,
+        "strategy_epoch_queued_at_utc": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
     }
 
     # Durably persist BEFORE releasing the lock. A pending entry that exists
@@ -350,6 +387,9 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time):
         qty=setup["position_size"],
         risk_amount=setup["risk_dollars"],
         reason=f"setup_rank={setup.get('setup_rank', '')}",
+        # From the FROZEN snapshot above, never re-read from current config, so
+        # PENDING_QUEUED and the eventual ORDER_SUBMITTED always agree.
+        strategy_epoch_id=epoch_id,
         **_metadata_journal_kwargs(metadata),
     )
     return True

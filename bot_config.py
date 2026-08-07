@@ -17,6 +17,7 @@ pure `live_gates` helper (for trading-mode parsing) — so it is import-safe.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -197,6 +198,98 @@ B_TIER_SIZE_MULT = _cfg(
     _cfg("execution", "tier_size_mult_b", 0.25),
 )
 B_TIER_TRADE_ENABLED = bool(_cfg("execution", "b_tier_trade_enabled", False))
+
+# ---- strategy epoch ------------------------------------------------------
+# The CURRENT strategy identity. A new epoch starts whenever the traded
+# strategy itself changes - signal rules, risk, the B-tier multiplier, stop/TP
+# geometry, the symbol universe or execution eligibility - because readiness
+# statistics from the previous configuration no longer describe what is being
+# traded. Live readiness for the current strategy is measured ONLY over trades
+# opened under this epoch.
+#
+# This is deliberately NOT canonical_since. canonical_since expresses
+# historical/data-quality eligibility (which old trades have an honest R) and
+# keeps its own, unchanged meaning. The two scopes coexist:
+#   full_history > canonical_history > current_strategy_epoch
+#
+# Fail closed: an absent epoch id yields "", which no trade can match, so the
+# current-epoch sample stays empty rather than silently absorbing history.
+STRATEGY_EPOCH_ID = str(_cfg("readiness", "strategy_epoch_id", "") or "")
+STRATEGY_EPOCH_SINCE_UTC = str(
+    _cfg("readiness", "strategy_epoch_since_utc", "") or "")
+STRATEGY_EPOCH_TARGET_R_ELIGIBLE_TRADES = int(
+    _cfg("readiness", "strategy_epoch_target_r_eligible_trades", 100))
+STRATEGY_EPOCH_ALLOWED_SETUP_RANKS = tuple(
+    _cfg("readiness", "strategy_epoch_allowed_setup_ranks", ["A", "B"]) or ())
+
+# The exact config subset that DEFINES the epoch. Changing any of these changes
+# the traded strategy, so a trade planned under one set is not comparable to a
+# trade planned under another. Ordered explicitly (not derived from dict order)
+# so the hash is stable across Python versions and config-file key ordering.
+_EPOCH_IDENTITY_KEYS = (
+    ("strategy_epoch_id", ("readiness", "strategy_epoch_id", "")),
+    ("strategy_epoch_since_utc", ("readiness", "strategy_epoch_since_utc", "")),
+    ("strategy_epoch_allowed_setup_ranks",
+     ("readiness", "strategy_epoch_allowed_setup_ranks", ["A", "B"])),
+    ("b_tier_trade_enabled", ("execution", "b_tier_trade_enabled", False)),
+    ("b_tier_size_mult", ("execution", "b_tier_size_mult", 0.25)),
+    ("risk_per_trade", ("risk", "risk_per_trade", 0.005)),
+    ("sl_atr_mult", ("atr", "sl_atr_mult", 1.5)),
+    ("tp_atr_mult", ("atr", "tp_atr_mult", 2.0)),
+)
+
+
+def strategy_epoch_config_snapshot(cfg=None) -> dict:
+    """The canonicalized epoch-defining config subset. Pure.
+
+    Values are normalized to JSON-stable primitives so that a semantically
+    identical config always produces an identical snapshot: booleans stay
+    bool, numbers become float, the rank list becomes an ordered list of
+    upper-case strings, everything else becomes str. NO volatile value (queue
+    time, generated_at, run id) may ever enter here.
+    """
+    source = _CFG if cfg is None else cfg
+
+    def _read(section, key, default):
+        cur = source
+        for part in (section, key):
+            if not isinstance(cur, dict) or part not in cur:
+                return default
+            cur = cur[part]
+        return default if cur is None else cur
+
+    snapshot = {}
+    for name, (section, key, default) in _EPOCH_IDENTITY_KEYS:
+        value = _read(section, key, default)
+        if name == "strategy_epoch_allowed_setup_ranks":
+            ranks = value if isinstance(value, (list, tuple)) else ()
+            snapshot[name] = [str(r).strip().upper() for r in ranks]
+        elif isinstance(value, bool):
+            snapshot[name] = value
+        elif isinstance(value, (int, float)):
+            snapshot[name] = float(value)
+        else:
+            snapshot[name] = str(value)
+    return snapshot
+
+
+def strategy_epoch_config_identity(cfg=None) -> str:
+    """Deterministic sha256 over the epoch-defining config subset. Pure.
+
+    Frozen into every pending order at queue time so an audit can prove which
+    configuration actually planned a trade, even after the config has moved on.
+
+    DESCRIPTIVE ONLY. Nothing may gate execution on this value: it is evidence,
+    never permission. A mismatch is reported, never acted upon.
+    """
+    payload = json.dumps(
+        strategy_epoch_config_snapshot(cfg),
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+STRATEGY_EPOCH_CONFIG_IDENTITY = strategy_epoch_config_identity()
 
 # ---- filters -------------------------------------------------------------
 USE_EMA_SLOPE_FILTER = bool(_cfg("filters", "use_ema_slope_filter", True))

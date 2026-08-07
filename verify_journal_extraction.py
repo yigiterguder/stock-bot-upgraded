@@ -55,12 +55,30 @@ for _pf in _caller_files:
 record("2b. append_execution_journal call sites present (bot + state pkg)",
        n_calls >= 12, f"calls={n_calls}")
 
-# 3) schema unchanged vs the live on-disk journal header
+# 3) the on-disk journal header is schema-compatible.
+#
+# Strict equality was the old assertion. It cannot survive a legitimate
+# forward schema addition: state.journal only migrates the file on the next
+# append, so between a schema change and the next bot run the on-disk header is
+# a strict PREFIX of the schema. Requiring equality would either fail that
+# window or force a rewrite of a protected runtime artifact.
+#
+# The replacement is not weaker - it still forbids every way the header could
+# actually be wrong (reordering, renaming, dropping or inserting a column), and
+# additionally pins that growth is append-only at the end.
 if os.path.exists("execution_journal_stock_1h_v1.csv"):
     hdr = next(csv.reader(open("execution_journal_stock_1h_v1.csv", encoding="utf-8")))
-    record("3. on-disk journal header == schema (unchanged)", hdr == SCHEMA, f"ncols={len(hdr)}")
+    is_prefix = hdr == SCHEMA[:len(hdr)]
+    pending = SCHEMA[len(hdr):] if is_prefix else []
+    record(
+        "3. on-disk journal header is schema-compatible (append-only growth)",
+        is_prefix and len(hdr) <= len(SCHEMA),
+        f"ncols={len(hdr)} schema={len(SCHEMA)} "
+        f"pending_migration={pending or 'none'}",
+    )
 else:
-    record("3. on-disk journal header == schema (unchanged)", True, "no live journal (skipped)")
+    record("3. on-disk journal header is schema-compatible (append-only growth)",
+           True, "no live journal (skipped)")
 
 _cwd = os.getcwd()
 os.chdir(tempfile.mkdtemp())

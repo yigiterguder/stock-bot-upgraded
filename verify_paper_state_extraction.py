@@ -134,11 +134,33 @@ try:
     # journal writes to cwd (temp) so this is side-effect isolated
     b.queue_pending_paper_order(state, "AAPL", setup, "2026-06-06T19:00:00+00:00")
     pend = state["pending_orders"]["AAPL"]
-    record("6a. pending_orders schema unchanged (exact key set)",
-           set(pend.keys()) == {"direction", "signal_date", "atr_at_signal",
-                                "modeled_entry", "setup_rank", "metadata",
-                                # P0 Phase 1: durable entry-generation stamp.
-                                "entry_generation"})
+    # Stage 2A blocker 2 relaxed this from an EXACT key set to append-only
+    # growth. Strict equality cannot survive a legitimate forward addition (the
+    # frozen strategy snapshot), and asserting it would have to be edited away
+    # on every addition anyway. The replacement is stronger where it matters:
+    # it still rejects RENAMING, DROPPING or re-typing any pre-existing key,
+    # and it pins the exact set of permitted additions - an unexpected new key
+    # still fails.
+    _BASELINE_PENDING_KEYS = {"direction", "signal_date", "atr_at_signal",
+                              "modeled_entry", "setup_rank", "metadata",
+                              # P0 Phase 1: durable entry-generation stamp.
+                              "entry_generation"}
+    _EPOCH_PENDING_KEYS = {"strategy_epoch_id", "strategy_epoch_since_utc",
+                           "config_identity", "strategy_epoch_queued_at_utc"}
+    _missing = _BASELINE_PENDING_KEYS - set(pend.keys())
+    _unexpected = set(pend.keys()) - _BASELINE_PENDING_KEYS - _EPOCH_PENDING_KEYS
+    record("6a. pending_orders schema grew append-only (no key dropped/renamed)",
+           not _missing and not _unexpected,
+           f"missing={sorted(_missing)} unexpected={sorted(_unexpected)}")
+    # The frozen strategy snapshot must be present and must NOT be invented by
+    # the persistence layer when the caller supplies nothing.
+    record("6a2. queue without a snapshot stores BLANKS, not current config",
+           all(pend.get(k) == "" for k in ("strategy_epoch_id",
+                                           "strategy_epoch_since_utc",
+                                           "config_identity")),
+           f"epoch={pend.get('strategy_epoch_id')!r} "
+           f"since={pend.get('strategy_epoch_since_utc')!r} "
+           f"identity={pend.get('config_identity')!r}")
     record("6b. pending_orders values land correctly",
            pend["direction"] == "BUY" and pend["atr_at_signal"] == 1.5
            and pend["modeled_entry"] == 100.0 and pend["setup_rank"] == "A"

@@ -63,6 +63,11 @@ FIELDS = [
     "setup_type", "signal_reason", "trend_regime", "price_vs_ema50",
     "rsi_state", "atr_regime", "session_bucket", "data_source",
     "signal_bar_time", "signal_bar_close_time",
+    # ---- strategy epoch (prospective only) ----
+    # Stamped on ORDER_SUBMITTED at entry time and joined by client_order_id.
+    # Historical rows migrate as blank and stay blank: a blank epoch can never
+    # match the current epoch, so pre-epoch trades are excluded fail-closed.
+    "strategy_epoch_id",
 ]
 
 # Stage 4A metadata columns carried verbatim from the ORDER_SUBMITTED journal
@@ -71,6 +76,7 @@ _SETUP_METADATA_FIELDS = [
     "setup_type", "signal_reason", "trend_regime", "price_vs_ema50",
     "rsi_state", "atr_regime", "session_bucket", "data_source",
     "signal_bar_time", "signal_bar_close_time",
+    "strategy_epoch_id",
 ]
 
 # Mirrors stock_bot_1h.STOP_LOSS_ATR_MULT. Used only to back-derive

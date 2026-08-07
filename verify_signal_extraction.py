@@ -130,14 +130,19 @@ record("3c. B-tier index 199 is a BUY ranked B",
 record("3d. total fired preserved (==160)", len(fired) == GOLD_FIRED, f"got {len(fired)}")
 
 # ===== 4) B-tier remains signal-only when b_tier_trade_enabled=false ========
-record("4a. b_tier_trade_enabled is False (safety constraint held)",
-       b.B_TIER_TRADE_ENABLED is False)
+record("4a. b_tier_trade_enabled is True (A+B paper epoch)",
+       b.B_TIER_TRADE_ENABLED is True)
 record("4b. signal layer still PRODUCES a B-tier signal (not suppressed)",
        len(b_idx) > 0)
 record("4c. SIGNAL_ONLY_B_TIER_DISABLED is NOT executable",
        ss.SIGNAL_ONLY_B_TIER_DISABLED not in ss.EXECUTABLE_STATUSES)
-record("4d. a B setup with B disabled cannot be executable",
-       (rows[199][5] == "B") and (not b.B_TIER_TRADE_ENABLED))
+# The SIGNAL layer is unchanged by the epoch: it still produces B-tier
+# signals, and the "B disabled" status remains non-executable so a future
+# disable is still fail-closed. What changed is only execution eligibility.
+record("4d. the B-tier signal is still produced and correctly ranked",
+       rows[199][5] == "B")
+record("4e. SIGNAL_ONLY_B_TIER_DISABLED stays non-executable (disable path intact)",
+       ss.SIGNAL_ONLY_B_TIER_DISABLED not in ss.EXECUTABLE_STATUSES)
 
 # ===== 5) watch-only -> signal_status but never executable ==================
 watch_payload = {

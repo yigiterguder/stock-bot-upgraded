@@ -191,11 +191,17 @@ try:
         append_execution_journal=lambda *a, **k: None,
     )
 
-    # ===== 5) B-tier disabled blocks executable B-tier entries =============
+    # ===== 5) B-tier: enabled for the A+B paper epoch; the disable
+    #          mechanism still blocks fail-closed when the flag is off =====
     b_pending = dict(A_PENDING, setup_rank="B")
-    record("5a. safety constraint: B_TIER_TRADE_ENABLED is False", b.B_TIER_TRADE_ENABLED is False)
-    res_b = b.fill_pending_paper_order(make_state(b_pending), "AAA", CANDLE)
-    record("5b. B-tier pending with B disabled -> rejected_b_tier_disabled",
+    record("5a. A+B paper epoch: B_TIER_TRADE_ENABLED is True",
+           b.B_TIER_TRADE_ENABLED is True)
+    # Prove the rejection PATH is still wired by patching the flag off. This
+    # is stronger than asserting a resting value: it exercises the mechanism.
+    submit_calls.clear()
+    with patched(B_TIER_TRADE_ENABLED=False, **common):
+        res_b = b.fill_pending_paper_order(make_state(b_pending), "AAA", CANDLE)
+    record("5b. B-tier pending with B DISABLED -> rejected_b_tier_disabled",
            isinstance(res_b, dict) and res_b.get("status") == "rejected_b_tier_disabled")
     record("5c. B-tier rejection submitted NO order", submit_calls == [])
 

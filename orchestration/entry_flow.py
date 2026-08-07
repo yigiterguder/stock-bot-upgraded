@@ -111,6 +111,29 @@ def fill_pending_paper_order(state, symbol, candle):
         print(f"[STATE] state_untrusted; {symbol} new entry blocked (degraded state load)")
         return {"status": "state_untrusted_block"}
 
+    # ---- Frozen strategy identity (read ONLY from the pending record) -----
+    # The epoch was captured when this entry was QUEUED. Re-reading current
+    # config here would stamp the trade with an epoch it was never planned
+    # under, because a pending order may wait up to MAX_PENDING_AGE_HOURS.
+    #
+    # A legacy pending queued before this field existed carries no epoch. It
+    # stays BLANK - never back-filled from current config, never invented. The
+    # entry executes normally (paper safety semantics are unchanged); the
+    # resulting trade is simply excluded from current-epoch readiness, because
+    # a blank epoch matches no epoch. Fail closed for MEMBERSHIP, not for
+    # EXECUTION. Bounded to one line per fill.
+    PENDING_STRATEGY_EPOCH_ID = str(pending.get("strategy_epoch_id") or "")
+    PENDING_STRATEGY_EPOCH_SINCE_UTC = str(
+        pending.get("strategy_epoch_since_utc") or "")
+    PENDING_CONFIG_IDENTITY = str(pending.get("config_identity") or "")
+    if not PENDING_STRATEGY_EPOCH_ID:
+        print(
+            f"[EPOCH WARN] {symbol} pending has no stamped strategy epoch "
+            f"(queued before epoch stamping); stamping blank - this trade is "
+            f"excluded from current-epoch readiness and is NOT assigned the "
+            f"current epoch"
+        )
+
     # Safety net for state files that pre-date the B-tier trade-enabled
     # gate: if B-tier trading is currently disabled, drop a queued B-tier
     # pending instead of submitting it to Alpaca.
@@ -810,6 +833,17 @@ def fill_pending_paper_order(state, symbol, candle):
     if not meta_kwargs.get("signal_bar_close_time"):
         meta_kwargs["signal_bar_close_time"] = _signal_bar_close_time(signal_bar_time)
 
+    # Audit line: which strategy identity actually PLANNED this trade. Purely
+    # descriptive - config_identity is evidence, never permission, and nothing
+    # branches on it.
+    print(
+        f"[EPOCH] {symbol} planned under epoch="
+        f"{PENDING_STRATEGY_EPOCH_ID or '(none)'} "
+        f"since={PENDING_STRATEGY_EPOCH_SINCE_UTC or '(none)'} "
+        f"config_identity={PENDING_CONFIG_IDENTITY[:12] or '(none)'} "
+        f"queued_at={pending.get('strategy_epoch_queued_at_utc', '') or '(none)'}"
+    )
+
     append_execution_journal(
         "ORDER_SUBMITTED",
         symbol,
@@ -828,6 +862,10 @@ def fill_pending_paper_order(state, symbol, candle):
         atr_at_signal=(pending.get("atr_at_signal", "") if pending else ""),
         hour_of_day=hour_of_day,
         risk_per_share=risk_per_share,
+        # Strategy identity FROZEN AT QUEUE TIME and carried through verbatim.
+        # Read from the pending record, never from current config, so a config
+        # change between queue and fill cannot re-stamp a planned trade.
+        strategy_epoch_id=PENDING_STRATEGY_EPOCH_ID,
         **meta_kwargs,
     )
 
@@ -1030,6 +1068,8 @@ def fill_pending_paper_order(state, symbol, candle):
                 atr_regime=_meta.get("atr_regime"),
                 data_source=_meta.get("data_source"),
                 session_bucket=_meta.get("session_bucket"),
+                strategy_epoch=PENDING_STRATEGY_EPOCH_ID,
+                strategy_epoch_since=PENDING_STRATEGY_EPOCH_SINCE_UTC,
             ),
         )
     except Exception as _e:                      # noqa: BLE001 - observational

@@ -104,7 +104,8 @@ bt_status = ss.classify_execution_status(setup_present=True, order_submitted=Fal
                                          queue_skip_reason="B-tier trading disabled")[0]
 record("8b. B-tier reason never yields a queued status",
        bt_status == ss.SIGNAL_ONLY_B_TIER_DISABLED and bt_status not in ss.QUEUED_STATUSES)
-record("8c. config keeps B-tier execution disabled", b.B_TIER_TRADE_ENABLED is False)
+record("8c. config enables B-tier execution for the A+B paper epoch",
+       b.B_TIER_TRADE_ENABLED is True)
 
 # ---- 9. GOOGL watch-only cannot be traded --------------------------------
 record("9a. GOOGL is watch-only", lg.symbol_trade_status("GOOGL", b._CFG) == "watch")

@@ -71,7 +71,10 @@ record("2e. PROJECT_STATUS states risk_per_trade=0.005", "risk_per_trade=0.005" 
 import bot_config as cfg  # noqa: E402
 record("3a. config GO_LIVE is False (matches doc)", cfg.GO_LIVE is False)
 record("3b. config mode is paper (matches doc)", cfg.TRADING_MODE == "paper")
-record("3c. config B-tier disabled (matches doc)", cfg.B_TIER_TRADE_ENABLED is False)
+record("3c. config B-tier ENABLED for the A+B paper epoch (matches doc)",
+       cfg.B_TIER_TRADE_ENABLED is True)
+record("3c2. B-tier size multiplier still 0.25 (reduced sizing preserved)",
+       abs(cfg.B_TIER_SIZE_MULT - 0.25) < 1e-12)
 record("3d. config risk_per_trade == 0.005 (matches doc)", abs(cfg.RISK_PER_TRADE - 0.005) < 1e-12)
 
 # ===== documented line count / verify count match the repo =================

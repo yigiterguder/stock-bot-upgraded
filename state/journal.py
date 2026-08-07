@@ -44,6 +44,13 @@ _EXECUTION_JOURNAL_FIELDS = [
     "setup_type", "signal_reason", "trend_regime", "price_vs_ema50",
     "rsi_state", "atr_regime", "session_bucket", "data_source",
     "signal_bar_close_time",
+    # ---- strategy epoch (prospective only) ----
+    # Appended LAST so an existing journal migrates by blank-padding. Stamped
+    # on ORDER_SUBMITTED so the exporter can join it by client_order_id and
+    # readiness can scope to the current strategy. Pre-epoch rows migrate as
+    # blank and stay blank: history is never rewritten, and a blank epoch can
+    # never match the current epoch (fail closed).
+    "strategy_epoch_id",
 ]
 
 

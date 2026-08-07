@@ -69,8 +69,14 @@ record("4. config-derived constants equal strategy_config.json", not bad, str(ba
 record("5a. tp_atr_mult resolves to 2.0", bc.TAKE_PROFIT_ATR_MULT == 2.0 == b.TAKE_PROFIT_ATR_MULT)
 record("5b. mode remains paper", bc.TRADING_MODE == "paper" == b.TRADING_MODE)
 record("5c. go_live remains False", bc.GO_LIVE is False and b.GO_LIVE is False)
-record("5d. b_tier_trade_enabled remains False",
-       bc.B_TIER_TRADE_ENABLED is False and b.B_TIER_TRADE_ENABLED is False)
+# A+B PAPER epoch: B-tier execution is now intentionally ENABLED. The seam
+# assertion is that the flag is faithfully carried from the SSOT to both
+# modules - not that it holds one particular value forever.
+record("5d. b_tier_trade_enabled is carried from the SSOT (now True)",
+       bc.B_TIER_TRADE_ENABLED is True and b.B_TIER_TRADE_ENABLED is True
+       and bc.B_TIER_TRADE_ENABLED is b.B_TIER_TRADE_ENABLED)
+record("5e. b_tier_size_mult stays 0.25 (reduced B sizing preserved)",
+       abs(bc.B_TIER_SIZE_MULT - 0.25) < 1e-12)
 
 # 6) ALPACA_PAPER was NOT moved (not config/env-derived) and stays True on the bot
 record("6. ALPACA_PAPER stays on the bot (not moved)",

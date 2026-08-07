@@ -149,6 +149,57 @@ def _rank_table(payload: dict, cfg: dict) -> list:
     return lines
 
 
+def _epoch_section(payload: Optional[dict]) -> list:
+    """The current-strategy-epoch block, labelled as the gate's actual source.
+
+    Rendered whenever the payload carries the block, so an operator can never
+    mistake the diagnostic canonical numbers above for the ones the gate used.
+    """
+    block = (payload or {}).get("current_strategy_epoch")
+    authoritative = (payload or {}).get("authoritative_scope") == "current_strategy_epoch"
+    lines = ["## Current strategy epoch", ""]
+    if not isinstance(block, dict):
+        lines.append(
+            "- _no strategy epoch configured; the gate is judging the "
+            "canonical-scope metrics above._")
+        return lines
+
+    lines.append(
+        "- **THIS is the authoritative gate source.** The canonical metrics "
+        "above are diagnostic history only and did not decide the verdict."
+        if authoritative else
+        "- **WARNING: an epoch block is present but `authoritative_scope` "
+        "does not name it. The gate fails closed in this state.**"
+    )
+    target = block.get("target_r_eligible_trades")
+    lines += [
+        f"- epoch: `{block.get('strategy_epoch_id')}`   "
+        f"activated: `{block.get('strategy_epoch_since_utc')}`",
+        f"- progress: **{block.get('r_eligible_trades')} / {target}** "
+        f"R-eligible trades   (remaining: "
+        f"{block.get('remaining_r_eligible_trades')})",
+        f"- epoch trades: {block.get('trades')}   "
+        f"A: {block.get('a_trades')}   B: {block.get('b_trades')}   "
+        f"unknown rank: {block.get('unknown_rank_trades')}",
+        f"- expectancy_r: **{_num(block.get('expectancy_r'))}**   "
+        f"profit_factor(R): **{_num(block.get('profit_factor'))}**   "
+        f"win_rate: **{_pct(block.get('win_rate'))}**",
+        f"- max_drawdown_pct: **{_num(block.get('max_drawdown_pct'), 2)}**   "
+        f"max_consecutive_losses: **{block.get('max_consecutive_losses')}**",
+        f"- meets trade target: **{_num(block.get('meets_trade_target'))}**",
+    ]
+    failures = block.get("data_quality_failures") or []
+    if failures:
+        lines.append("- epoch data-quality failures (these block live):")
+        for f in failures:
+            lines.append(f"  - {f}")
+    lines.append(
+        "- `n/a` above means the statistic is UNDEFINED at this sample size; "
+        "it is never reported as 0 and never satisfies a gate."
+    )
+    return lines
+
+
 def render_readiness_markdown(payload: Optional[dict], cfg: dict,
                               gate_ok: bool, gate_reasons: list, *,
                               mae_summary: Optional[dict] = None,
@@ -164,7 +215,8 @@ def render_readiness_markdown(payload: Optional[dict], cfg: dict,
     ]
     if payload:
         lines += [
-            f"- scope: `{payload.get('scope')}`   trades: {payload.get('trades')}   "
+            f"- authoritative scope: `{payload.get('authoritative_scope') or payload.get('scope')}`",
+            f"- diagnostic scope: `{payload.get('scope')}`   trades: {payload.get('trades')}   "
             f"r_eligible: {payload.get('r_eligible_trades')}",
             f"- expectancy_r: **{_num(payload.get('expectancy_r'))}**   "
             f"profit_factor(R): **{_num(payload.get('profit_factor'))}**   "
@@ -175,6 +227,9 @@ def render_readiness_markdown(payload: Optional[dict], cfg: dict,
         ]
     else:
         lines.append("- _no readiness payload (no closed trades; gate fails closed)_")
+    lines.append("")
+
+    lines += _epoch_section(payload)
     lines.append("")
 
     # Failed gates with current / required / suggested action (reasons already

@@ -758,6 +758,7 @@ def build_entry_record(*, client_order_id, entry_order_id, symbol, side, qty,
                        signal_timestamp=None, setup_rank=None, atr_at_signal=None,
                        atr_regime=None, data_source=None, data_freshness=None,
                        session_bucket=None, strategy_epoch=None,
+                       strategy_epoch_since=None,
                        tp_order_id=None, sl_order_id=None):
     record = _base(EVENT_ENTRY, entry_event_id(client_order_id, entry_order_id))
     record.update({
@@ -783,7 +784,11 @@ def build_entry_record(*, client_order_id, entry_order_id, symbol, side, qty,
         "data_source": data_source,
         "data_freshness": data_freshness,
         "session_bucket": session_bucket,
+        # Immutable strategy identity for this trade. Fixed at the OPEN, so a
+        # trade can never migrate between epochs by closing later.
         "strategy_epoch": strategy_epoch,
+        "strategy_epoch_id": strategy_epoch,
+        "strategy_epoch_since_utc": strategy_epoch_since,
         "price_basis": PRICE_BASIS,
         "approximation": True,
     })

@@ -888,6 +888,19 @@ def main(argv=None) -> int:
             args.reports_dir, "live_readiness.json"
         )
         canonical_scope = "canonical" if canonical_since_dt is not None else "full_history"
+        # Strategy epoch (Stage 2A blocker 1). Read from the SAME readiness
+        # policy section as canonical_since. When an epoch id is configured the
+        # writer attaches the additive current_strategy_epoch block and marks it
+        # authoritative; the top-level canonical metrics stay as diagnostic
+        # compatibility fields. An absent epoch id leaves the payload — and the
+        # gate — exactly as before.
+        epoch_id = str(policy.get("strategy_epoch_id", "") or "")
+        epoch_since = str(policy.get("strategy_epoch_since_utc", "") or "")
+        try:
+            epoch_target = int(policy.get("strategy_epoch_target_r_eligible_trades", 100))
+        except (TypeError, ValueError):
+            epoch_target = 100
+        epoch_ranks = policy.get("strategy_epoch_allowed_setup_ranks") or ["A", "B"]
         readiness_payload = write_live_readiness(
             trades,
             readiness_out,
@@ -896,6 +909,10 @@ def main(argv=None) -> int:
             scope=canonical_scope,
             canonical_since=canonical_since_dt,
             canonical_since_reason=canonical_since_reason,
+            epoch_id=epoch_id,
+            epoch_since=epoch_since,
+            epoch_target_r_eligible_trades=epoch_target,
+            epoch_allowed_setup_ranks=epoch_ranks,
         )
 
         # ---- Stage 4: MAE/MFE + human-readable readiness report -------------

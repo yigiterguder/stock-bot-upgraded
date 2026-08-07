@@ -302,12 +302,22 @@ try:
     record("7c. invalidated fresh setup -> rejected_stale_pending (no entry)",
            r.get("status") == "rejected_stale_pending")
 
-    # ----- 8) B-tier disabled blocks executable B-tier entry -------------
-    record("8a. B_TIER_TRADE_ENABLED is False", b.B_TIER_TRADE_ENABLED is False)
-    with patched(**COMMON):
+    # ----- 8) B-tier: enabled for the A+B paper epoch, and the disable
+    #          mechanism still fails closed when the flag is off ----------
+    record("8a. B_TIER_TRADE_ENABLED is True (A+B paper epoch)",
+           b.B_TIER_TRADE_ENABLED is True)
+    # The rejection PATH must remain provably intact so a future disable is
+    # still fail-closed. Patch the flag off and assert the drop still fires -
+    # this is a stronger check than asserting the flag's resting value.
+    with patched(**dict(COMMON, B_TIER_TRADE_ENABLED=False)):
         r = b.fill_pending_paper_order(make_state(dict(A_PENDING, setup_rank="B")), "AAA", CANDLE)
-    record("8b. B pending with B disabled -> rejected_b_tier_disabled",
+    record("8b. B pending with B DISABLED -> rejected_b_tier_disabled (mechanism intact)",
            r.get("status") == "rejected_b_tier_disabled")
+    # And with B enabled it is no longer dropped for that reason.
+    with patched(**dict(COMMON, B_TIER_TRADE_ENABLED=True)):
+        r_on = b.fill_pending_paper_order(make_state(dict(A_PENDING, setup_rank="B")), "AAA", CANDLE)
+    record("8b2. B pending with B ENABLED is not dropped as b_tier_disabled",
+           r_on.get("status") != "rejected_b_tier_disabled")
     record("8c. SIGNAL_ONLY_B_TIER_DISABLED is not executable",
            ss.SIGNAL_ONLY_B_TIER_DISABLED not in ss.EXECUTABLE_STATUSES)
 
@@ -393,7 +403,10 @@ record("18b. dry-run created no new repo-local runtime files", not runtime_new,
 import bot_config as cfgmod  # noqa: E402
 record("S1. GO_LIVE is False", cfgmod.GO_LIVE is False)
 record("S2. mode is paper", cfgmod.TRADING_MODE == "paper")
-record("S3. B-tier disabled", cfgmod.B_TIER_TRADE_ENABLED is False)
+record("S3. B-tier ENABLED for the A+B paper epoch",
+       cfgmod.B_TIER_TRADE_ENABLED is True)
+record("S3b. B-tier size multiplier still 0.25",
+       abs(cfgmod.B_TIER_SIZE_MULT - 0.25) < 1e-12)
 record("S4. risk_per_trade == 0.005", abs(cfgmod.RISK_PER_TRADE - 0.005) < 1e-12)
 
 # ===== delegated checks ====================================================
