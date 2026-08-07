@@ -45,6 +45,56 @@
 
     <div class="col col--left">
 
+      <!-- CURRENT STRATEGY: the authoritative readiness view. Every value
+           here comes from live_readiness.json's current_strategy_epoch block.
+           Canonical/full history is diagnostics only and lives further down. -->
+      <section class="card card--strategy" id="currentStrategyCard">
+        <div class="card__head">
+          <h2>Current Strategy</h2>
+          <span class="pill pill--readonly">READ-ONLY</span>
+          <span id="epochScopePill" class="pill hidden"></span>
+        </div>
+
+        <div class="strategy__id">
+          <span id="epochName" class="strategy__name">&mdash;</span>
+          <span id="epochSince" class="muted">&mdash;</span>
+        </div>
+
+        <div id="epochUnavailable" class="gate-warning hidden"></div>
+
+        <div id="epochBody">
+          <div id="epochVerdict" class="verdict verdict--blocked">
+            <span class="verdict__label">LIVE BLOCKED</span>
+            <span id="epochVerdictNote" class="verdict__note">awaiting report</span>
+          </div>
+
+          <div class="progress">
+            <div class="progress__head">
+              <span id="epochProgressLabel" class="muted">R-eligible trades: UNKNOWN</span>
+              <span id="epochProgressRemaining" class="muted">remaining: UNKNOWN</span>
+            </div>
+            <div class="progress__track"><div id="epochProgressBar" class="progress__bar"></div></div>
+          </div>
+
+          <div class="tiles tiles--analytics">
+            <div class="tile" id="tileEpochTrades"><span class="tile__k">EPOCH TRADES</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochA"><span class="tile__k">A-TIER (CLOSED / R-ELIGIBLE)</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochB"><span class="tile__k">B-TIER (CLOSED / R-ELIGIBLE)</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochUnknownRank"><span class="tile__k">UNKNOWN RANK</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochExpectancy"><span class="tile__k">EXPECTANCY R</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochProfitFactor"><span class="tile__k">PROFIT FACTOR</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochWinRate"><span class="tile__k">WIN RATE</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochMaxDdPct"><span class="tile__k">MAX DRAWDOWN %</span><span class="tile__v">UNKNOWN</span></div>
+            <div class="tile" id="tileEpochLossStreak"><span class="tile__k">MAX CONSECUTIVE LOSSES</span><span class="tile__v">UNKNOWN</span></div>
+          </div>
+        </div>
+
+        <div class="card__subhead">PAPER / STRATEGY SAFETY</div>
+        <dl id="strategySafety" class="kv"></dl>
+
+        <div id="epochWarnings" class="gate-warning hidden"></div>
+      </section>
+
       <section class="card">
         <div class="card__head"><h2>Overview</h2></div>
         <div class="tiles" id="tiles">
@@ -73,10 +123,15 @@
         <dl id="config" class="kv"></dl>
       </section>
 
+      <!-- HISTORICAL DIAGNOSTICS. Canonical-window and full-history metrics.
+           These describe PAST configurations and are NOT progress toward the
+           current strategy's target. The current-strategy panel above is the
+           authoritative readiness view. -->
       <section class="card" id="analyticsCard">
         <div class="card__head">
-          <h2>Analytics &amp; Live Readiness</h2>
+          <h2>Historical Diagnostics</h2>
           <span class="pill pill--readonly">READ-ONLY</span>
+          <span class="pill pill--readonly">DIAGNOSTIC ONLY</span>
           <span id="analyticsFreshness" class="pill hidden"></span>
           <div class="card__head-actions">
             <span id="analyticsAge" class="muted">&mdash;</span>
@@ -90,7 +145,9 @@
           <span id="analyticsVerdictNote" class="verdict__note">awaiting report</span>
         </div>
 
-        <div class="progress">
+        <div class="card__subhead">CANONICAL HISTORY &mdash; diagnostic, not current-strategy progress</div>
+
+        <div class="progress progress--diagnostic">
           <div class="progress__head">
             <span id="progressLabel" class="muted">R-valid trades: UNKNOWN</span>
             <span id="progressRemaining" class="muted">remaining: UNKNOWN</span>

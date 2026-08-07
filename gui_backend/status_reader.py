@@ -206,7 +206,31 @@ class StatusReader:
         }
 
     def safety_gate(self):
-        """Is a paper run permitted? Fail-closed: unknown == not permitted."""
+        """Is a paper run permitted? Fail-closed: unknown == not permitted.
+
+        This gate answers ONE question: could launching a paper run do
+        something unsafe? It is not a strategy selector.
+
+        The genuine invariants are that the bot is in paper mode and that the
+        master live switch is off. Both are checked below and neither is
+        weakened; an unreadable configuration still refuses outright, because
+        an unknown posture is never a safe one.
+
+        B-TIER IS DELIBERATELY NOT CHECKED HERE. It used to be, from a period
+        when B-tier execution was itself disabled and any B-tier signal
+        reaching execution would have been unintended. Since the A+B paper
+        epoch that is no longer true: B-tier execution is an approved part of
+        the strategy being paper-traded, at a reduced size multiplier, and it
+        cannot place a real-money order while mode is paper and GO_LIVE is
+        False - those two checks are what actually contain the risk. Treating
+        an enabled B-tier as unsafe would block every paper run of the very
+        strategy the epoch exists to measure.
+
+        Note the asymmetry: B-tier being enabled is not a reason to allow a
+        launch either. It is simply not a launch-safety question. Whether
+        B-tier is on or off is reported to the operator by read_config() and
+        rendered in the strategy summary; it is never inferred or hidden here.
+        """
         cfg = self.read_config()
         reasons = []
         if not cfg["ok"]:
@@ -217,8 +241,6 @@ class StatusReader:
             reasons.append(f"trading mode is {cfg['trading_mode']!r}, not 'paper'")
         if cfg["go_live"] is not False:
             reasons.append(f"GO_LIVE is {cfg['go_live']!r}, must be False")
-        if cfg["b_tier_enabled"] is not False:
-            reasons.append(f"B-tier is {cfg['b_tier_enabled']!r}, must be disabled")
         return {"allowed": not reasons, "reasons": reasons, "config": cfg}
 
     # ---- durable safety state ----

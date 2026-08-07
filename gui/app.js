@@ -414,8 +414,191 @@
     tile(id, text, text === UNKNOWN ? "unknown" : (kind || "ok"));
   }
 
+  // ---- CURRENT STRATEGY (authoritative epoch scope) -----------------------
+  // Every value comes from a.epoch. Canonical numbers are NEVER substituted:
+  // when the backend cannot supply a usable epoch block the whole panel says
+  // so, because presenting historical progress as current-strategy progress
+  // is exactly the confusion this panel exists to prevent.
+  //
+  // NO_VALUE is a mathematically UNDEFINED metric at this sample size (JSON
+  // null). It is deliberately distinct from UNKNOWN (could not be read) and
+  // must never render as 0.
+  // Written as an escape so this source file stays pure ASCII: the em dash is
+  // then correct regardless of how any tool reads or serves the file.
+  const NO_VALUE = "\u2014";
+
+  function epochNum(value, digits) {
+    if (value === null || value === undefined) { return NO_VALUE; }
+    const n = Number(value);
+    if (!isFinite(n)) { return NO_VALUE; }
+    return n.toFixed(digits);
+  }
+
+  function epochPct(value) {
+    if (value === null || value === undefined) { return NO_VALUE; }
+    const n = Number(value);
+    if (!isFinite(n)) { return NO_VALUE; }
+    return (n * 100).toFixed(1) + "%";
+  }
+
+  function epochInt(value) {
+    return typeof value === "number" && isFinite(value) ? String(value) : NO_VALUE;
+  }
+
+  function epochTile(id, text) {
+    tile(id, text, text === NO_VALUE || text === UNKNOWN ? "unknown" : "ok");
+  }
+
+  function renderCurrentStrategy(a) {
+    const body = $("epochBody");
+    const unavailable = $("epochUnavailable");
+    const scopePill = $("epochScopePill");
+    const e = a.epoch;
+
+    // ---- fail closed: no usable epoch block -> no numbers at all.
+    if (!e) {
+      body.classList.add("hidden");
+      unavailable.classList.remove("hidden");
+      unavailable.textContent = a.epoch_status === "MALFORMED"
+        ? ("CURRENT STRATEGY READINESS UNKNOWN - the readiness report does not "
+           + "carry a usable current-strategy block. Historical diagnostics "
+           + "below describe PAST configurations and are not current progress.")
+        : ("CURRENT STRATEGY READINESS DATA NOT YET GENERATED - run the "
+           + "analysis to produce it. Historical diagnostics below describe "
+           + "PAST configurations and are not current progress.");
+      $("epochName").textContent = NO_VALUE;
+      $("epochSince").textContent = NO_VALUE;
+      scopePill.classList.remove("hidden");
+      scopePill.className = "pill pill--alert";
+      scopePill.textContent = a.epoch_status === "MALFORMED"
+        ? "READINESS UNKNOWN" : "NOT GENERATED";
+      renderStrategySafety(a);
+      renderEpochWarnings(a);
+      return;
+    }
+
+    body.classList.remove("hidden");
+    unavailable.classList.add("hidden");
+    scopePill.classList.add("hidden");
+    scopePill.textContent = "";
+
+    $("epochName").textContent = e.strategy_epoch_display
+      || e.strategy_epoch_id || UNKNOWN;
+    $("epochSince").textContent = e.strategy_epoch_since_utc
+      ? ("active since " + e.strategy_epoch_since_utc) : UNKNOWN;
+
+    // ---- verdict. LIVE BLOCKED is the safe default and stays visually calm
+    // when READY: live remains intentionally blocked elsewhere.
+    const box = $("epochVerdict");
+    const note = $("epochVerdictNote");
+    const st = String(a.status || UNKNOWN).toUpperCase();
+    if (st === "MISSING" || st === "MALFORMED") {
+      box.className = "verdict verdict--unavailable";
+      box.querySelector(".verdict__label").textContent = "REPORT UNAVAILABLE";
+      note.textContent = "no usable readiness report - treated as blocked";
+    } else if (a.is_stale === true || st === "STALE") {
+      box.className = "verdict verdict--stale";
+      box.querySelector(".verdict__label").textContent = "REPORT STALE";
+      note.textContent = "epoch values below are historical; re-run analysis to refresh";
+    } else if (a.verdict === "READY_FOR_REVIEW") {
+      box.className = "verdict verdict--review";
+      box.querySelector(".verdict__label").textContent = "READY FOR REVIEW";
+      note.textContent = "gates cleared - human review required; live is not enabled";
+    } else if (a.verdict === "LIVE_BLOCKED") {
+      box.className = "verdict verdict--blocked";
+      box.querySelector(".verdict__label").textContent = "LIVE BLOCKED";
+      note.textContent = "the readiness report blocks live trading";
+    } else {
+      box.className = "verdict verdict--blocked";
+      box.querySelector(".verdict__label").textContent = "LIVE BLOCKED";
+      note.textContent = "no usable verdict - treated as blocked";
+    }
+
+    // ---- progress toward the CURRENT strategy target
+    const achieved = e.r_eligible_trades;
+    const target = e.target_r_eligible_trades;
+    const haveBoth = typeof achieved === "number" && typeof target === "number"
+                     && target > 0;
+    $("epochProgressLabel").textContent = "R-eligible trades: "
+      + epochInt(achieved) + " / " + epochInt(target);
+    $("epochProgressRemaining").textContent = "remaining: "
+      + epochInt(e.remaining_r_eligible_trades);
+    $("epochProgressBar").style.width = haveBoth
+      ? Math.max(0, Math.min(100, (achieved / target) * 100)) + "%"
+      : "0%";
+
+    epochTile("tileEpochTrades",
+              epochInt(e.trades) + " closed / " + epochInt(e.r_eligible_trades) + " R-eligible");
+    epochTile("tileEpochA",
+              epochInt(e.a_trades) + " / " + epochInt(e.a_r_eligible_trades));
+    epochTile("tileEpochB",
+              epochInt(e.b_trades) + " / " + epochInt(e.b_r_eligible_trades));
+    epochTile("tileEpochUnknownRank", epochInt(e.unknown_rank_trades));
+    epochTile("tileEpochExpectancy", epochNum(e.expectancy_r, 4));
+    epochTile("tileEpochProfitFactor", epochNum(e.profit_factor, 4));
+    epochTile("tileEpochWinRate", epochPct(e.win_rate));
+    const ddp = epochNum(e.max_drawdown_pct, 2);
+    epochTile("tileEpochMaxDdPct", ddp === NO_VALUE ? NO_VALUE : ddp + "%");
+    // 0 here is a REAL value: the longest losing run in an empty sequence is
+    // defined as zero by the backend, so it must not render as a placeholder.
+    epochTile("tileEpochLossStreak", epochInt(e.max_consecutive_losses));
+
+    renderStrategySafety(a);
+    renderEpochWarnings(a);
+  }
+
+  // ---- paper / strategy safety summary. Config-derived, never hardcoded.
+  function renderStrategySafety(a) {
+    const s = a.strategy_summary || {};
+    const yesNo = function (v, yes, no) {
+      if (v === true) { return yes; }
+      if (v === false) { return no; }
+      return UNKNOWN;
+    };
+    const pct = function (v) {
+      return typeof v === "number" && isFinite(v) ? v.toFixed(3) + "%" : UNKNOWN;
+    };
+    const mult = function (v) {
+      return typeof v === "number" && isFinite(v) ? v + "x" : UNKNOWN;
+    };
+    const atr = function (v) {
+      return typeof v === "number" && isFinite(v) ? v + " ATR" : UNKNOWN;
+    };
+    const mode = typeof s.mode === "string" ? s.mode.toUpperCase() : UNKNOWN;
+    renderKV($("strategySafety"), [
+      ["mode", mode, mode === "PAPER" ? "v-ok" : "v-bad"],
+      ["GO_LIVE", yesNo(s.go_live, "TRUE", "OFF"),
+        s.go_live === false ? "v-ok" : "v-bad"],
+      ["B-tier execution", yesNo(s.b_tier_trade_enabled, "ENABLED", "DISABLED")],
+      ["B-tier size multiplier", mult(s.b_tier_size_mult)],
+      ["A effective risk", pct(s.a_effective_risk_pct)],
+      ["B effective risk", pct(s.b_effective_risk_pct)],
+      ["stop", atr(s.sl_atr_mult)],
+      ["take profit", atr(s.tp_atr_mult)],
+      ["strategy epoch", s.strategy_epoch_id || UNKNOWN],
+      ["epoch activation UTC", s.strategy_epoch_since_utc || UNKNOWN]
+    ]);
+  }
+
+  function renderEpochWarnings(a) {
+    const el = $("epochWarnings");
+    const items = (a.warnings || []).filter(function (w) {
+      return String(w).indexOf("EPOCH") === 0
+             || String(w).indexOf("CURRENT STRATEGY") >= 0
+             || String(w).indexOf("predates the strategy epoch") >= 0;
+    });
+    if (items.length) {
+      el.classList.remove("hidden");
+      el.textContent = "Current-strategy warnings: " + items.join(" | ");
+    } else {
+      el.classList.add("hidden");
+      el.textContent = "";
+    }
+  }
+
   function renderAnalytics(a) {
     if (!a) { return; }
+    renderCurrentStrategy(a);
 
     // ---- verdict. LIVE BLOCKED is the safe default.
     const box = $("analyticsVerdict");
@@ -472,10 +655,12 @@
     const target = a.target_trades;
     const haveBoth = typeof achieved === "number" && typeof target === "number"
                      && target > 0;
-    $("progressLabel").textContent = "R-valid trades: "
+    // Explicitly labelled CANONICAL so it can never be mistaken for progress
+    // toward the current strategy's target (that lives in the panel above).
+    $("progressLabel").textContent = "canonical R-valid trades: "
       + (typeof achieved === "number" ? achieved : UNKNOWN)
       + " / " + (typeof target === "number" ? target : UNKNOWN);
-    $("progressRemaining").textContent = "remaining: "
+    $("progressRemaining").textContent = "canonical remaining: "
       + (typeof a.remaining_trades === "number" ? a.remaining_trades : UNKNOWN);
     $("progressBar").style.width = haveBoth
       ? Math.max(0, Math.min(100, (achieved / target) * 100)) + "%"
@@ -504,8 +689,11 @@
       ["report age", fmtAge(a.age_seconds)],
       ["stale after", typeof a.stale_after_hours === "number"
         ? a.stale_after_hours + "h" : UNKNOWN],
-      ["scope", a.scope || UNKNOWN],
-      ["trades (scope)", typeof a.trades === "number" ? a.trades : UNKNOWN],
+      ["authoritative scope", a.authoritative_scope || UNKNOWN],
+      ["diagnostic scope", a.scope || UNKNOWN],
+      ["canonical history trades", typeof a.trades === "number" ? a.trades : UNKNOWN],
+      ["full history trades", typeof a.full_history_trades === "number"
+        ? a.full_history_trades : UNKNOWN],
       ["excluded trades", typeof a.excluded_trades === "number"
         ? a.excluded_trades : UNKNOWN],
       ["wins / losses",

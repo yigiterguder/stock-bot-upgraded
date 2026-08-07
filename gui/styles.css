@@ -324,6 +324,37 @@ html, body {
 
 .tiles--analytics { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 8px; }
 
+/* ---- CURRENT STRATEGY (authoritative readiness) -------------------------
+   Given a subtle accent border so the authoritative panel reads as primary,
+   without introducing any "go live" visual language: live remains blocked. */
+.card--strategy { border-color: var(--blue); }
+.card__subhead {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .10em;
+  color: var(--muted);
+  text-transform: uppercase;
+  margin: 9px 0 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.strategy__id {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin-bottom: 7px;
+}
+.strategy__name {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  color: var(--text);
+}
+/* The canonical progress bar is a diagnostic, so it is visually de-emphasised
+   relative to the current-strategy bar above it. */
+.progress--diagnostic .progress__bar { background: var(--muted); opacity: .55; }
+
 .gates { margin-top: 8px; }
 .gates__head {
   display: flex;

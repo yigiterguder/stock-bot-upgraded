@@ -43,7 +43,32 @@ def _iso(dt):
     return dt.isoformat()
 
 
-READINESS = {
+# The current-strategy epoch block. Mirrors the real payload at 0/100: every
+# statistic that is mathematically undefined at zero sample is null, and only
+# max_consecutive_losses is a defined 0 (longest run in an empty sequence).
+EPOCH_EMPTY = {
+    "scope": "current_strategy_epoch",
+    "strategy_epoch_id": "A_PLUS_B_PAPER_V1",
+    "strategy_epoch_since_utc": "2026-08-06T22:18:52+00:00",
+    "target_r_eligible_trades": 100,
+    "trades": 0,
+    "r_eligible_trades": 0,
+    "remaining_r_eligible_trades": 100,
+    "a_trades": 0, "a_r_eligible_trades": 0,
+    "b_trades": 0, "b_r_eligible_trades": 0,
+    "unknown_rank_trades": 0,
+    "expectancy_r": None,
+    "profit_factor": None,
+    "win_rate": None,
+    "max_drawdown_pct": None,
+    "max_consecutive_losses": 0,
+    "meets_trade_target": False,
+    "data_quality_failures": [],
+}
+
+# Canonical-scope DIAGNOSTIC metrics. Retained under the original top-level
+# keys; these describe history, not current-strategy progress.
+CANONICAL_DIAGNOSTICS = {
     "trades": 14,
     "r_eligible_trades": 14,
     "expectancy_r": -0.931668,
@@ -56,6 +81,15 @@ READINESS = {
     "generated_at_utc": _iso(NOW - timedelta(hours=2)),
     "source_report": "reports\\report_TEST.json",
 }
+
+# The CURRENT payload: canonical diagnostics plus the authoritative epoch.
+READINESS = dict(CANONICAL_DIAGNOSTICS,
+                 authoritative_scope="current_strategy_epoch",
+                 current_strategy_epoch=EPOCH_EMPTY)
+
+# A pre-epoch payload, as written before Stage 2A. Used to prove the reader
+# fails closed rather than presenting canonical 14 as current progress.
+READINESS_LEGACY = dict(CANONICAL_DIAGNOSTICS)
 
 ANALYTICS = {
     "generated_at_utc": _iso(NOW - timedelta(hours=2)),
@@ -103,13 +137,24 @@ MD_READY = """# Live-readiness report
 ## Per-symbol readiness
 """
 
-CONFIG = {"live_gates": {
-    "min_trades_before_live": 100,
-    "min_expectancy_r_before_live": 0.1,
-    "min_profit_factor_before_live": 1.25,
-    "max_backtest_dd_before_live": 8.0,
-    "max_consecutive_losses": 5,
-}}
+CONFIG = {
+    "mode": "paper",
+    "live_gates": {
+        "go_live": False,
+        "min_trades_before_live": 100,
+        "min_expectancy_r_before_live": 0.1,
+        "min_profit_factor_before_live": 1.25,
+        "max_backtest_dd_before_live": 8.0,
+        "max_consecutive_losses": 5,
+    },
+    "risk": {"risk_per_trade": 0.005},
+    "atr": {"sl_atr_mult": 1.5, "tp_atr_mult": 2.0},
+    "execution": {"b_tier_trade_enabled": True, "b_tier_size_mult": 0.25},
+    "readiness": {
+        "strategy_epoch_id": "A_PLUS_B_PAPER_V1",
+        "strategy_epoch_since_utc": "2026-08-06T22:18:52Z",
+    },
+}
 
 
 def build(tmp_path, readiness=READINESS, analytics=ANALYTICS, md=MD_BLOCKED,

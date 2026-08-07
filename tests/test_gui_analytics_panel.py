@@ -70,9 +70,18 @@ def js_handler(element_id):
 # structure
 # =========================================================================
 def test_analytics_section_exists_with_the_required_title():
-    assert_true("Analytics &amp; Live Readiness" in HTML
-                or "Analytics & Live Readiness" in HTML,
-                "the dashboard must carry an ANALYTICS & LIVE READINESS section")
+    """Stage 2B-1 split this into the authoritative panel + diagnostics.
+
+    The old single "Analytics & Live Readiness" card conflated the current
+    strategy with historical scopes, which is exactly the ambiguity the epoch
+    exists to remove. Both sections must now be present and distinctly named.
+    """
+    assert_true("Current Strategy" in HTML,
+                "the dashboard must carry a CURRENT STRATEGY section")
+    assert_true('id="currentStrategyCard"' in HTML,
+                "the current-strategy card must exist")
+    assert_true("Historical Diagnostics" in HTML,
+                "the dashboard must carry a HISTORICAL DIAGNOSTICS section")
     assert_true('id="analyticsCard"' in HTML, "the analytics card must exist")
 
 
@@ -197,6 +206,8 @@ var HOOK = "\n;globalThis.__probe = {"
   + "  var v = document.getElementById('analyticsVerdict');"
   + "  var meta = document.getElementById('analyticsMeta'); var rows = {};"
   + "  for (var i = 0; i < meta.children.length; i += 2) { rows[meta.children[i].textContent] = meta.children[i+1].textContent; }"
+  + "  var safety = document.getElementById('strategySafety'); var safetyRows = {};"
+  + "  for (var s = 0; s < safety.children.length; s += 2) { safetyRows[safety.children[s].textContent] = safety.children[s+1].textContent; }"
   + "  var tile = function (id) { return document.getElementById(id).querySelector('.tile__v').textContent; };"
   + "  var list = function (id) { var el = document.getElementById(id); var out = [];"
   + "    for (var j = 0; j < el.children.length; j++) { out.push(el.children[j].textContent); } return out; };"
@@ -211,10 +222,30 @@ var HOOK = "\n;globalThis.__probe = {"
   + "           maxDd: tile('tileMaxDd'), maxDdPct: tile('tileMaxDdPct'),"
   + "           meta: rows, failed: list('failedGates'), passed: list('passedGates'),"
   + "           failedCount: document.getElementById('gatesCount').textContent,"
-  + "           passedCount: document.getElementById('passedGatesCount').textContent };"
+  + "           passedCount: document.getElementById('passedGatesCount').textContent,"
+  // ---- CURRENT STRATEGY panel (Stage 2B-1) ----
+  + "           epochName: document.getElementById('epochName').textContent,"
+  + "           epochSince: document.getElementById('epochSince').textContent,"
+  + "           epochBodyHidden: document.getElementById('epochBody').classList.contains('hidden'),"
+  + "           epochUnavailableHidden: document.getElementById('epochUnavailable').classList.contains('hidden'),"
+  + "           epochUnavailableText: document.getElementById('epochUnavailable').textContent,"
+  + "           epochScopePill: document.getElementById('epochScopePill').textContent,"
+  + "           epochVerdictLabel: document.getElementById('epochVerdict').querySelector('.verdict__label').textContent,"
+  + "           epochVerdictClass: document.getElementById('epochVerdict').className,"
+  + "           epochProgress: document.getElementById('epochProgressLabel').textContent,"
+  + "           epochRemaining: document.getElementById('epochProgressRemaining').textContent,"
+  + "           epochBarWidth: document.getElementById('epochProgressBar').style.width,"
+  + "           epochTrades: tile('tileEpochTrades'), epochA: tile('tileEpochA'),"
+  + "           epochB: tile('tileEpochB'), epochUnknownRank: tile('tileEpochUnknownRank'),"
+  + "           epochExpectancy: tile('tileEpochExpectancy'), epochPf: tile('tileEpochProfitFactor'),"
+  + "           epochWinRate: tile('tileEpochWinRate'), epochMaxDdPct: tile('tileEpochMaxDdPct'),"
+  + "           epochLossStreak: tile('tileEpochLossStreak'),"
+  + "           safety: safetyRows, epochWarnings: document.getElementById('epochWarnings').textContent,"
+  + "           epochWarningsHidden: document.getElementById('epochWarnings').classList.contains('hidden') };"
   + "}, reset: function () {"
   + "  document.getElementById('failedGates')._children.length = 0;"
   + "  document.getElementById('passedGates')._children.length = 0;"
+  + "  document.getElementById('strategySafety')._children.length = 0;"
   + "  document.getElementById('analyticsMeta')._children.length = 0; }"
   + "};\n";
 
@@ -244,9 +275,12 @@ def render(payloads, tmp_path):
     data = Path(tmp_path) / "payloads.json"
     runner.write_text(DOM_STUB, encoding="utf-8")
     data.write_text(json.dumps(payloads), encoding="utf-8")
+    # Node writes UTF-8. Without an explicit encoding this decodes with the
+    # platform default (cp1252 on Windows) and mangles any non-ASCII glyph the
+    # panel renders, e.g. the em-dash placeholder.
     done = subprocess.run([NODE, str(runner), str(GUI / "app.js"), str(data)],
                           capture_output=True, text=True, timeout=120,
-                          cwd=str(tmp_path))
+                          encoding="utf-8", cwd=str(tmp_path))
     assert_true(done.returncode == 0,
                 "probe failed:\n%s\n%s" % (done.stdout[-2000:], done.stderr[-2000:]))
     return json.loads(done.stdout)
@@ -508,3 +542,311 @@ def test_analytics_never_triggers_a_write_or_run_from_the_frontend():
                    "start_paper_run", "clear_output", "stop_run"):
         assert_true(banned not in render_fn,
                     "rendering must not trigger %r" % banned)
+
+
+# =========================================================================
+# Stage 2B-1: CURRENT STRATEGY is the authoritative panel
+# =========================================================================
+EPOCH_EMPTY = {
+    "strategy_epoch_id": "A_PLUS_B_PAPER_V1",
+    "strategy_epoch_display": "A+B PAPER V1",
+    "strategy_epoch_since_utc": "2026-08-06T22:18:52+00:00",
+    "trades": 0, "r_eligible_trades": 0,
+    "target_r_eligible_trades": 100, "remaining_r_eligible_trades": 100,
+    "a_trades": 0, "a_r_eligible_trades": 0,
+    "b_trades": 0, "b_r_eligible_trades": 0,
+    "unknown_rank_trades": 0,
+    "expectancy_r": None, "profit_factor": None, "win_rate": None,
+    "max_drawdown_pct": None, "max_consecutive_losses": 0,
+    "meets_trade_target": False, "data_quality_failures": [],
+}
+
+STRATEGY_SUMMARY = {
+    "mode": "paper", "go_live": False,
+    "b_tier_trade_enabled": True, "b_tier_size_mult": 0.25,
+    "risk_per_trade": 0.005,
+    "a_effective_risk_pct": 0.5, "b_effective_risk_pct": 0.125,
+    "sl_atr_mult": 1.5, "tp_atr_mult": 2.0,
+    "strategy_epoch_id": "A_PLUS_B_PAPER_V1",
+    "strategy_epoch_since_utc": "2026-08-06T22:18:52Z",
+}
+
+PLACEHOLDER = "—"
+
+
+def epoch_variant(**overrides):
+    """The CURRENT payload shape: canonical diagnostics + authoritative epoch."""
+    payload = variant(
+        authoritative_scope="current_strategy_epoch",
+        epoch_available=True,
+        epoch_status="OK",
+        epoch=dict(EPOCH_EMPTY),
+        strategy_summary=dict(STRATEGY_SUMMARY),
+        full_history_trades=19,
+        full_history_r_eligible_trades=18,
+    )
+    payload.update(overrides)
+    return payload
+
+
+def test_epoch_progress_is_zero_of_one_hundred(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true("0 / 100" in r["epochProgress"],
+                "the current strategy must read 0 / 100: %r" % r["epochProgress"])
+    assert_true("100" in r["epochRemaining"],
+                "remaining must be shown: %r" % r["epochRemaining"])
+    assert_true(r["epochBarWidth"] == "0%",
+                "an empty epoch must show an empty bar: %r" % r["epochBarWidth"])
+
+
+def test_canonical_fourteen_is_never_the_primary_progress(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true("14" not in r["epochProgress"],
+                "canonical 14 must never appear as current progress: %r"
+                % r["epochProgress"])
+    assert_true("86" not in r["epochRemaining"],
+                "the canonical remainder must not be the epoch remainder: %r"
+                % r["epochRemaining"])
+    # The canonical figures remain available, explicitly labelled.
+    assert_true("canonical" in r["progress"].lower(),
+                "the diagnostic bar must be labelled canonical: %r" % r["progress"])
+    assert_true("14" in r["progress"],
+                "canonical history must still be visible: %r" % r["progress"])
+
+
+def test_undefined_epoch_metrics_render_a_placeholder_not_zero(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    for key in ("epochExpectancy", "epochPf", "epochWinRate", "epochMaxDdPct"):
+        value = r[key]
+        assert_true(value == PLACEHOLDER,
+                    "%s must render the placeholder, got %r" % (key, value))
+        assert_true("0.00" not in value and value != "0",
+                    "%s must never render undefined as zero: %r" % (key, value))
+
+
+def test_zero_loss_streak_is_a_real_zero(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    assert_true(out[0]["epochLossStreak"] == "0",
+                "an empty-sequence loss streak is a defined 0: %r"
+                % out[0]["epochLossStreak"])
+
+
+def test_defined_epoch_metrics_render_their_values(tmp_path):
+    populated = dict(EPOCH_EMPTY)
+    populated.update({
+        "trades": 12, "r_eligible_trades": 11, "remaining_r_eligible_trades": 89,
+        "a_trades": 7, "a_r_eligible_trades": 7,
+        "b_trades": 4, "b_r_eligible_trades": 3,
+        "unknown_rank_trades": 1,
+        "expectancy_r": 0.2345, "profit_factor": 1.5, "win_rate": 0.5,
+        "max_drawdown_pct": 3.25, "max_consecutive_losses": 2,
+    })
+    out = render([epoch_variant(epoch=populated)], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true("11 / 100" in r["epochProgress"], repr(r["epochProgress"]))
+    assert_true("89" in r["epochRemaining"], repr(r["epochRemaining"]))
+    assert_true(r["epochExpectancy"] == "0.2345", repr(r["epochExpectancy"]))
+    assert_true(r["epochPf"] == "1.5000", repr(r["epochPf"]))
+    assert_true(r["epochWinRate"] == "50.0%", repr(r["epochWinRate"]))
+    assert_true(r["epochMaxDdPct"] == "3.25%", repr(r["epochMaxDdPct"]))
+    assert_true(r["epochLossStreak"] == "2", repr(r["epochLossStreak"]))
+
+
+def test_rank_counts_are_displayed_separately(tmp_path):
+    populated = dict(EPOCH_EMPTY)
+    populated.update({"trades": 6, "r_eligible_trades": 5,
+                      "a_trades": 4, "a_r_eligible_trades": 4,
+                      "b_trades": 1, "b_r_eligible_trades": 1,
+                      "unknown_rank_trades": 1})
+    out = render([epoch_variant(epoch=populated)], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochA"] == "4 / 4", "A-tier counts: %r" % r["epochA"])
+    assert_true(r["epochB"] == "1 / 1", "B-tier counts: %r" % r["epochB"])
+    assert_true(r["epochUnknownRank"] == "1",
+                "UNKNOWN-rank count must be separate: %r" % r["epochUnknownRank"])
+    assert_true("6 closed" in r["epochTrades"] and "5 R-eligible" in r["epochTrades"],
+                "epoch totals: %r" % r["epochTrades"])
+
+
+def test_strategy_epoch_id_is_surfaced(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochName"] == "A+B PAPER V1",
+                "the epoch must be named: %r" % r["epochName"])
+    assert_true("2026-08-06" in r["epochSince"],
+                "the activation time must be shown: %r" % r["epochSince"])
+    assert_true(r["safety"].get("strategy epoch") == "A_PLUS_B_PAPER_V1",
+                "the raw epoch id must be surfaced: %r" % r["safety"])
+
+
+def test_paper_safety_summary_is_surfaced(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    s = out[0]["safety"]
+    assert_true(s.get("mode") == "PAPER", "mode: %r" % s)
+    assert_true(s.get("GO_LIVE") == "OFF", "GO_LIVE: %r" % s)
+    assert_true(s.get("B-tier execution") == "ENABLED", "B-tier: %r" % s)
+    assert_true(s.get("B-tier size multiplier") == "0.25x", "mult: %r" % s)
+    assert_true(s.get("stop") == "1.5 ATR", "stop: %r" % s)
+    assert_true(s.get("take profit") == "2 ATR", "tp: %r" % s)
+    assert_true(s.get("epoch activation UTC") == "2026-08-06T22:18:52Z", repr(s))
+
+
+def test_effective_per_tier_risk_is_rendered(tmp_path):
+    out = render([epoch_variant()], tmp_path)
+    if out is None:
+        return
+    s = out[0]["safety"]
+    assert_true(s.get("A effective risk") == "0.500%",
+                "A risk must read 0.50 percent: %r" % s.get("A effective risk"))
+    assert_true(s.get("B effective risk") == "0.125%",
+                "B risk must read 0.125 percent: %r" % s.get("B effective risk"))
+
+
+def test_unknown_safety_values_never_render_a_safe_default(tmp_path):
+    blanked = {k: None for k in STRATEGY_SUMMARY}
+    out = render([epoch_variant(strategy_summary=blanked)], tmp_path)
+    if out is None:
+        return
+    s = out[0]["safety"]
+    for key in ("mode", "GO_LIVE", "B-tier execution", "A effective risk",
+                "B effective risk", "stop", "take profit"):
+        assert_true(s.get(key) == "UNKNOWN",
+                    "%s must be UNKNOWN when unreadable, got %r" % (key, s.get(key)))
+
+
+def test_missing_epoch_block_renders_not_generated(tmp_path):
+    out = render([epoch_variant(epoch=None, epoch_available=False,
+                                epoch_status="NOT_GENERATED",
+                                authoritative_scope=None)], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochBodyHidden"] is True,
+                "no epoch numbers may be shown without an epoch block")
+    assert_true(r["epochUnavailableHidden"] is False, "the notice must be visible")
+    assert_true("NOT YET GENERATED" in r["epochUnavailableText"].upper(),
+                "the notice must say the data is not generated: %r"
+                % r["epochUnavailableText"])
+    assert_true("14" not in r["epochProgress"] and "14" not in r["epochName"],
+                "canonical values must not leak into the current-strategy panel")
+
+
+def test_malformed_epoch_renders_readiness_unknown(tmp_path):
+    out = render([epoch_variant(epoch=None, epoch_available=False,
+                                epoch_status="MALFORMED")], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochBodyHidden"] is True, "malformed epoch must show no numbers")
+    assert_true("UNKNOWN" in r["epochUnavailableText"].upper(),
+                "malformed epoch must read UNKNOWN: %r" % r["epochUnavailableText"])
+    assert_true(r["epochScopePill"] == "READINESS UNKNOWN", repr(r["epochScopePill"]))
+
+
+def test_old_payload_never_becomes_fourteen_of_one_hundred(tmp_path):
+    """The exact regression this panel exists to prevent."""
+    out = render([variant()], tmp_path)          # no epoch keys at all
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochBodyHidden"] is True,
+                "a pre-epoch payload must not populate the current-strategy panel")
+    assert_true("14 / 100" not in r["epochProgress"],
+                "canonical 14/100 must never appear as current progress: %r"
+                % r["epochProgress"])
+
+
+def test_epoch_panel_stays_blocked_when_the_report_is_unusable(tmp_path):
+    for status in ("MISSING", "MALFORMED"):
+        out = render([epoch_variant(status=status)], tmp_path)
+        if out is None:
+            return
+        assert_true(out[0]["epochVerdictLabel"] == "REPORT UNAVAILABLE",
+                    "status=%s must read unavailable: %r"
+                    % (status, out[0]["epochVerdictLabel"]))
+
+
+def test_stale_report_marks_the_epoch_panel_stale(tmp_path):
+    out = render([epoch_variant(is_stale=True, status="STALE")], tmp_path)
+    if out is None:
+        return
+    assert_true(out[0]["epochVerdictLabel"] == "REPORT STALE",
+                repr(out[0]["epochVerdictLabel"]))
+
+
+def test_epoch_ready_is_review_only_and_never_go_live(tmp_path):
+    out = render([epoch_variant(verdict="READY_FOR_REVIEW")], tmp_path)
+    if out is None:
+        return
+    label = out[0]["epochVerdictLabel"].upper()
+    assert_true("GO LIVE" not in label and "GO_LIVE" not in label,
+                "the panel must never present GO LIVE: %r" % label)
+    assert_true("REVIEW" in label, "a cleared report means review only: %r" % label)
+
+
+def test_epoch_data_quality_warnings_are_surfaced(tmp_path):
+    out = render([epoch_variant(
+        warnings=["EPOCH: A (1) + B (0) + UNKNOWN (0) does not equal epoch trades (2)"]
+    )], tmp_path)
+    if out is None:
+        return
+    r = out[0]
+    assert_true(r["epochWarningsHidden"] is False, "epoch warnings must be visible")
+    assert_true("EPOCH" in r["epochWarnings"], repr(r["epochWarnings"]))
+
+
+def test_current_strategy_card_precedes_historical_diagnostics():
+    """Hierarchy: the authoritative panel must come first in the document."""
+    assert_true(HTML.index('id="currentStrategyCard"') < HTML.index('id="analyticsCard"'),
+                "CURRENT STRATEGY must appear before HISTORICAL DIAGNOSTICS")
+
+
+def test_historical_metrics_are_labelled_diagnostic():
+    assert_true("DIAGNOSTIC ONLY" in HTML,
+                "the historical card must be labelled as diagnostic")
+    assert_true("not current-strategy progress" in HTML,
+                "the canonical section must disclaim current-strategy progress")
+
+
+def test_current_strategy_panel_introduces_no_live_control():
+    """The new panel must add no capability - it is presentation only."""
+    strategy_fn = js_function("renderCurrentStrategy")
+    for banned in ("run_analysis", "run_pytest", "run_verifiers", "start_paper_run",
+                   "stop_run", "go_live", "enable_live", "set_config"):
+        assert_true(banned not in strategy_fn,
+                    "the current-strategy panel must not reference %r" % banned)
+    safety_fn = js_function("renderStrategySafety")
+    for banned in ("<input", "<button", "addEventListener", "set_config"):
+        assert_true(banned not in safety_fn,
+                    "the safety summary must be read-only, found %r" % banned)
+
+
+def test_frontend_never_hardcodes_epoch_values():
+    """Every epoch number must come from the payload, not the UI."""
+    strategy_fn = js_function("renderCurrentStrategy")
+    for banned in ("A_PLUS_B_PAPER_V1", "0.005", "0.25", "100 "):
+        assert_true(banned not in strategy_fn,
+                    "renderCurrentStrategy must not hardcode %r" % banned)
+    safety_fn = js_function("renderStrategySafety")
+    for banned in ("A_PLUS_B_PAPER_V1", "0.50%", "0.125%", "0.005", "1.5 ATR"):
+        assert_true(banned not in safety_fn,
+                    "renderStrategySafety must not hardcode %r" % banned)

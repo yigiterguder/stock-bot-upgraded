@@ -141,14 +141,114 @@ def test_go_live_true_is_refused(tmp_path):
     assert_true(calls == [], "nothing may be launched when GO_LIVE is True")
 
 
-def test_b_tier_enabled_is_refused(tmp_path):
+def test_b_tier_enabled_no_longer_blocks_a_paper_launch(tmp_path):
+    """Stage 2B-1b: B-tier state is not a launch-safety question.
+
+    This assertion previously required B-tier to be DISABLED. That invariant
+    came from a period when B-tier execution was itself switched off, so a
+    B-tier signal reaching execution would have been unintended. Under the
+    approved A+B paper epoch, B-tier execution is part of the strategy being
+    measured, and mode=paper + GO_LIVE=False are what actually prevent a
+    real-money order. Keeping the old rule would have blocked every paper run
+    of the very strategy the epoch exists to evaluate.
+    """
     class BTier(FakeConfig):
         B_TIER_TRADE_ENABLED = True
     api, calls = _api(tmp_path, config=BTier)
     result = _launch(api)
-    assert_true(result["ok"] is False, f"B-tier enabled must block: {result}")
-    assert_true(any("B-tier" in r for r in result["reasons"]), f"{result}")
-    assert_true(calls == [], "nothing may be launched when B-tier is enabled")
+    assert_true(result["ok"] is True,
+                f"the approved A+B paper config must launch: {result}")
+    assert_true(not any("B-tier" in r for r in result.get("reasons") or []),
+                f"B-tier must not appear as a blocking reason: {result}")
+    assert_true(len(calls) == 1, f"exactly one launch: {calls}")
+
+
+def test_b_tier_disabled_is_also_permitted(tmp_path):
+    """The rule was REMOVED, not inverted: B-tier off must not block either."""
+    class NoBTier(FakeConfig):
+        B_TIER_TRADE_ENABLED = False
+    api, calls = _api(tmp_path, config=NoBTier)
+    result = _launch(api)
+    assert_true(result["ok"] is True,
+                f"B-tier disabled must not block a paper launch: {result}")
+    assert_true(not any("B-tier" in r for r in result.get("reasons") or []),
+                f"B-tier must never be a launch reason: {result}")
+    assert_true(len(calls) == 1, f"exactly one launch: {calls}")
+
+
+def test_safety_gate_ignores_b_tier_in_both_states(tmp_path):
+    """The gate's verdict and reasons must be identical either way."""
+    verdicts = {}
+    for enabled in (True, False):
+        class Cfg(FakeConfig):
+            B_TIER_TRADE_ENABLED = enabled
+        reader = StatusReader(tmp_path, config_module=Cfg,
+                              latch_module=FakeLatch(), barrier_module=FakeBarrier())
+        gate = reader.safety_gate()
+        verdicts[enabled] = (gate["allowed"], tuple(gate["reasons"]))
+        # The setting is still REPORTED - removed from the gate, not hidden.
+        assert_true(gate["config"]["b_tier_enabled"] is enabled,
+                    f"b_tier_enabled must still be surfaced: {gate['config']}")
+    assert_true(verdicts[True] == verdicts[False],
+                f"B-tier must not influence the gate at all: {verdicts}")
+    assert_true(verdicts[True][0] is True,
+                f"a clean paper config must be allowed: {verdicts}")
+
+
+def test_mode_and_go_live_still_hard_block_with_b_tier_enabled(tmp_path):
+    """Removing the B-tier clause must not weaken the genuine invariants."""
+    class LiveModeBTier(FakeConfig):
+        TRADING_MODE = "live"
+        B_TIER_TRADE_ENABLED = True
+    api, calls = _api(tmp_path, config=LiveModeBTier)
+    result = _launch(api)
+    assert_true(result["ok"] is False, f"a non-paper mode must still block: {result}")
+    assert_true(any("paper" in r for r in result["reasons"]), f"{result}")
+    assert_true(calls == [], "nothing may launch when the mode is not paper")
+
+    class GoLiveBTier(FakeConfig):
+        GO_LIVE = True
+        B_TIER_TRADE_ENABLED = True
+    second_root = tmp_path / "b"
+    second_root.mkdir()
+    api2, calls2 = _api(second_root, config=GoLiveBTier)
+    result2 = _launch(api2)
+    assert_true(result2["ok"] is False, f"GO_LIVE=True must still block: {result2}")
+    assert_true(any("GO_LIVE" in r for r in result2["reasons"]), f"{result2}")
+    assert_true(calls2 == [], "nothing may launch when GO_LIVE is True")
+
+
+def test_launch_command_is_unchanged_by_the_gate_fix(tmp_path):
+    """The run path itself must be byte-identical to before."""
+    class BTier(FakeConfig):
+        B_TIER_TRADE_ENABLED = True
+    api, calls = _api(tmp_path, config=BTier)
+    result = _launch(api)
+    assert_true(result["ok"] is True, f"{result}")
+    argv = calls[0]["argv"]
+    assert_true(argv[0] == sys.executable, f"must use sys.executable: {argv}")
+    assert_true(argv[1].endswith("stock_bot_1h.py"),
+                f"must launch the hourly bot: {argv}")
+    assert_true(len(argv) == 2, f"no extra argument may be introduced: {argv}")
+
+
+def test_gate_fix_introduces_no_live_control(tmp_path):
+    """The gate may only ever report; it must not mutate config or enable live."""
+    import ast
+
+    source = (ROOT / "gui_backend" / "status_reader.py").read_text(encoding="utf-8")
+    gate_src = source[source.index("def safety_gate"):]
+    gate_src = gate_src[:gate_src.index("\n    def ", 1)]
+    for banned in ("GO_LIVE =", "go_live =", "b_tier_enabled =", "set_config",
+                   "enable_live", "open(", "write", "json.dump", "subprocess"):
+        assert_true(banned not in gate_src,
+                    f"safety_gate must not contain {banned!r}")
+    # It must still consult BOTH genuine invariants.
+    assert_true("trading_mode" in gate_src and "go_live" in gate_src,
+                "the gate must still validate mode and GO_LIVE")
+    assert_true("b_tier" not in gate_src,
+                "B-tier must no longer participate in the gate")
+    ast.parse(source)
 
 
 def test_unreadable_config_blocks_the_launch(tmp_path):

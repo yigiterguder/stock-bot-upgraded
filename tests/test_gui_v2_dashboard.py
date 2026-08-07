@@ -429,11 +429,17 @@ def test_required_config_rows_are_present():
 
 
 def test_sl_and_tp_atr_render_unknown_because_the_backend_omits_them():
-    """Phase 1 adds no backend field, so these are honestly UNKNOWN.
+    """The Configuration card still has no SL/TP source, so it says UNKNOWN.
 
-    gui_backend.status_reader.read_config() exposes no SL/TP ATR multiple. The
-    dashboard must say UNKNOWN rather than sourcing the value elsewhere or
-    inventing one.
+    gui_backend.status_reader.read_config() exposes no SL/TP ATR multiple, so
+    renderConfig must keep saying UNKNOWN rather than sourcing the value
+    elsewhere or inventing one.
+
+    Stage 2B-1 note: the SEPARATE current-strategy safety summary does now
+    display the ATR geometry, supplied by analytics_reader.read_strategy_summary
+    from strategy_config.json. That is a real backend field, not an invention,
+    so the "must not invent a source" check is scoped to renderConfig - which is
+    what it was always about - rather than to the whole file.
     """
     from gui_backend.status_reader import StatusReader   # import for the check
     payload_fields = StatusReader.read_config.__doc__ or ""
@@ -442,8 +448,16 @@ def test_sl_and_tp_atr_render_unknown_because_the_backend_omits_them():
                 "SL ATR must render UNKNOWN: %s" % render)
     assert_true('["TP ATR", UNKNOWN]' in render,
                 "TP ATR must render UNKNOWN: %s" % render)
-    assert_true("sl_atr" not in JS and "tp_atr" not in JS,
-                "the frontend must not invent an SL/TP source")
+    assert_true("sl_atr" not in render and "tp_atr" not in render,
+                "renderConfig must not invent an SL/TP source")
+    # Wherever the frontend DOES show ATR geometry it must read it from the
+    # backend payload, never from a literal baked into the UI.
+    safety = js_function("renderStrategySafety")
+    assert_true("s.sl_atr_mult" in safety and "s.tp_atr_mult" in safety,
+                "the safety summary must read ATR geometry from the payload")
+    for literal in ('"1.5"', '"2.0"', "1.5 ATR", "2.0 ATR"):
+        assert_true(literal not in safety,
+                    "the safety summary must not hardcode %r" % literal)
 
 
 # =========================================================================
