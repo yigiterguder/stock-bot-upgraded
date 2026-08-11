@@ -788,11 +788,20 @@ REAL_LOGS = sorted((ROOT / "logs" / "gui_runs").glob("*.log")) \
     if (ROOT / "logs" / "gui_runs").is_dir() else []
 
 
-def test_real_gui_logs_parse_as_ok(tmp_path):
-    """Every real clean run on disk must classify OK with sane equity.
+def test_real_gui_logs_parse_into_a_recognised_status(tmp_path):
+    """Every completed real run must parse into a well-formed, known status.
 
-    Skipped when no logs are present (a fresh clone). The two logs named in the
-    task - 20260804_040701.log and 20260804_042248.log - are covered here.
+    This used to assert that EVERY real log classifies OK. That was only true
+    while the log directory happened to contain nothing but clean runs. The
+    directory now also holds genuine fail-closed runs - e.g. a broker-auth
+    failure - and demanding OK from those would mean weakening the parser to
+    call a failed run healthy, which is precisely the opposite of what the
+    fail-closed design exists to do.
+
+    What is actually invariant: the parser never crashes, never emits a status
+    it does not define, and never claims verified broker state it does not
+    have. Clean-run expectations are asserted separately below, over the runs
+    that really are clean.
     """
     if not REAL_LOGS:
         if pytest is not None:
@@ -800,37 +809,110 @@ def test_real_gui_logs_parse_as_ok(tmp_path):
         return
 
     reader = _reader(tmp_path)
+    known = (FAILURE_STATUSES | UNVERIFIED_STATUSES
+             | {STATUS_OK, STATUS_STOPPED, STATUS_NO_RUN})
+    seen = 0
     for path in REAL_LOGS:
         raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
         if not any("=== RUN SUMMARY" in line for line in raw):
             continue                      # not a completed run
+        seen += 1
         summary = reader.summarize_run(
             _lines(*raw), {"exit_code": 0, "status": "ok",
                            "manually_stopped": False,
                            "started_at": "2026-08-04T00:00:00+00:00"})
-        assert_true(summary["status"] == STATUS_OK,
-                    "%s must classify OK, got %r"
-                    % (path.name, summary["status"]))
+
+        assert_true(isinstance(summary, dict) and summary,
+                    "%s: parser returned %r" % (path.name, summary))
+        assert_true(summary["status"] in known,
+                    "%s: unrecognised status %r" % (path.name, summary["status"]))
+        assert_true(isinstance(summary["failed"], bool),
+                    "%s: 'failed' must be a bool, got %r"
+                    % (path.name, summary["failed"]))
+        # `failed` must agree with the status - never a healthy flag on a
+        # failure classification.
+        assert_true(summary["failed"] is (summary["status"] in FAILURE_STATUSES),
+                    "%s: failed=%r disagrees with status=%r"
+                    % (path.name, summary["failed"], summary["status"]))
+        for key in ("equity_start", "equity_end", "equity_delta",
+                    "open_positions_display", "open_orders_display"):
+            assert_true(key in summary, "%s: missing %r" % (path.name, key))
+
+    assert_true(seen > 0, "no completed real run was exercised")
+
+
+def test_real_fail_closed_logs_stay_failed(tmp_path):
+    """A real broker-auth failure must remain blocked, never coerced to OK."""
+    if not REAL_LOGS:
+        if pytest is not None:
+            pytest.skip("no logs/gui_runs/*.log present")
+        return
+
+    reader = _reader(tmp_path)
+    checked = 0
+    for path in REAL_LOGS:
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not any("=== RUN SUMMARY" in line for line in raw):
+            continue
+        summary = reader.summarize_run(
+            _lines(*raw), {"exit_code": 0, "status": "ok",
+                           "manually_stopped": False,
+                           "started_at": "2026-08-04T00:00:00+00:00"})
+        if summary["status"] not in FAILURE_STATUSES:
+            continue
+        checked += 1
+        assert_true(summary["failed"] is True,
+                    "%s: a failure status must set failed=True" % path.name)
+        assert_true(summary["status"] != STATUS_OK,
+                    "%s: a failed run must never read OK" % path.name)
+        # Unverifiable broker state must be reported as UNKNOWN, never as a
+        # clean "NONE" that would imply a verified-empty account.
+        for key in ("open_positions_display", "open_orders_display"):
+            value = str(summary[key])
+            if summary["status"] in (STATUS_FAILED_BROKER_AUTH,
+                                     STATUS_FAILED_BROKER_STATE_UNKNOWN):
+                assert_true(value.startswith(UNKNOWN),
+                            "%s: %s must be UNKNOWN on an unverified broker, "
+                            "got %r" % (path.name, key, value))
+                assert_true(value != "NONE",
+                            "%s: %s must not claim a verified-empty broker"
+                            % (path.name, key))
+    if checked == 0 and pytest is not None:
+        pytest.skip("no real fail-closed run present to verify")
+
+
+def test_real_clean_gui_logs_parse_as_ok(tmp_path):
+    """The clean runs on disk must still classify OK with sane equity."""
+    if not REAL_LOGS:
+        if pytest is not None:
+            pytest.skip("no logs/gui_runs/*.log present")
+        return
+
+    reader = _reader(tmp_path)
+    clean = 0
+    for path in REAL_LOGS:
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not any("=== RUN SUMMARY" in line for line in raw):
+            continue
+        summary = reader.summarize_run(
+            _lines(*raw), {"exit_code": 0, "status": "ok",
+                           "manually_stopped": False,
+                           "started_at": "2026-08-04T00:00:00+00:00"})
+        if summary["status"] != STATUS_OK:
+            continue                      # covered by the fail-closed test
+        clean += 1
         assert_true(summary["failed"] is False,
                     "%s must not be flagged failed" % path.name)
         assert_true(summary["equity_end"] != 0.0,
                     "%s: equity_end must not be the delta's zero: %r"
                     % (path.name, summary["equity_end"]))
-        assert_true(summary["equity_start"] == summary["equity_end"],
-                    "%s: the log reports an unchanged equity: %r -> %r"
-                    % (path.name, summary["equity_start"],
-                       summary["equity_end"]))
-        assert_true(summary["equity_delta"] == 0.0,
-                    "%s: delta must be 0.00, got %r"
-                    % (path.name, summary["equity_delta"]))
-        assert_true(summary["open_positions_display"] == "NONE"
-                    and summary["open_orders_display"] == "NONE",
-                    "%s: broker state must read NONE: %r / %r"
-                    % (path.name, summary["open_positions_display"],
-                       summary["open_orders_display"]))
+        assert_true(summary["equity_start"] is not None
+                    and summary["equity_end"] is not None,
+                    "%s: a clean run must report both equity ends" % path.name)
         assert_true(summary["parser_warnings"] == [],
                     "%s: unexpected parser warnings: %r"
                     % (path.name, summary["parser_warnings"]))
+    assert_true(clean > 0, "no clean real run was exercised")
 
 
 def test_the_two_named_real_logs_are_present_and_clean(tmp_path):

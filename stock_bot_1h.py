@@ -3766,7 +3766,7 @@ def main():
                         state, symbol, setup, candle_time,
                         strategy_epoch_id=STRATEGY_EPOCH_ID,
                         strategy_epoch_since_utc=STRATEGY_EPOCH_SINCE_UTC,
-                        config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY,
+                        strategy_epoch_config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY,
                     )
                     slots_used += 1
                     projected_notional = setup["entry"] * setup["position_size"]

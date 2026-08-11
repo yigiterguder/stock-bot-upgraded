@@ -125,7 +125,15 @@ def fill_pending_paper_order(state, symbol, candle):
     PENDING_STRATEGY_EPOCH_ID = str(pending.get("strategy_epoch_id") or "")
     PENDING_STRATEGY_EPOCH_SINCE_UTC = str(
         pending.get("strategy_epoch_since_utc") or "")
-    PENDING_CONFIG_IDENTITY = str(pending.get("config_identity") or "")
+    # The pending's OWN frozen value. The fallback reads the same record under
+    # the key name used before this field was renamed - that is this record's
+    # own snapshot, not an inference from current config. A pending carrying
+    # neither key yields "", which stays blank all the way through: an
+    # unprovable identity is never reconstructed.
+    PENDING_CONFIG_IDENTITY = str(
+        pending.get("strategy_epoch_config_identity")
+        or pending.get("config_identity")
+        or "")
     if not PENDING_STRATEGY_EPOCH_ID:
         print(
             f"[EPOCH WARN] {symbol} pending has no stamped strategy epoch "
@@ -866,6 +874,10 @@ def fill_pending_paper_order(state, symbol, candle):
         # Read from the pending record, never from current config, so a config
         # change between queue and fill cannot re-stamp a planned trade.
         strategy_epoch_id=PENDING_STRATEGY_EPOCH_ID,
+        # Same frozen value the PENDING_QUEUED row carries. Copied from the
+        # pending record, never recomputed here, so the submitted trade proves
+        # which configuration planned it even after the config has moved on.
+        strategy_epoch_config_identity=PENDING_CONFIG_IDENTITY,
         **meta_kwargs,
     )
 
@@ -1070,6 +1082,7 @@ def fill_pending_paper_order(state, symbol, candle):
                 session_bucket=_meta.get("session_bucket"),
                 strategy_epoch=PENDING_STRATEGY_EPOCH_ID,
                 strategy_epoch_since=PENDING_STRATEGY_EPOCH_SINCE_UTC,
+                strategy_epoch_config_identity=PENDING_CONFIG_IDENTITY,
             ),
         )
     except Exception as _e:                      # noqa: BLE001 - observational

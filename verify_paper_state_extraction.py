@@ -146,7 +146,8 @@ try:
                               # P0 Phase 1: durable entry-generation stamp.
                               "entry_generation"}
     _EPOCH_PENDING_KEYS = {"strategy_epoch_id", "strategy_epoch_since_utc",
-                           "config_identity", "strategy_epoch_queued_at_utc"}
+                           "strategy_epoch_config_identity",
+                           "strategy_epoch_queued_at_utc"}
     _missing = _BASELINE_PENDING_KEYS - set(pend.keys())
     _unexpected = set(pend.keys()) - _BASELINE_PENDING_KEYS - _EPOCH_PENDING_KEYS
     record("6a. pending_orders schema grew append-only (no key dropped/renamed)",
@@ -157,10 +158,10 @@ try:
     record("6a2. queue without a snapshot stores BLANKS, not current config",
            all(pend.get(k) == "" for k in ("strategy_epoch_id",
                                            "strategy_epoch_since_utc",
-                                           "config_identity")),
+                                           "strategy_epoch_config_identity")),
            f"epoch={pend.get('strategy_epoch_id')!r} "
            f"since={pend.get('strategy_epoch_since_utc')!r} "
-           f"identity={pend.get('config_identity')!r}")
+           f"identity={pend.get('strategy_epoch_config_identity')!r}")
     record("6b. pending_orders values land correctly",
            pend["direction"] == "BUY" and pend["atr_at_signal"] == 1.5
            and pend["modeled_entry"] == 100.0 and pend["setup_rank"] == "A"

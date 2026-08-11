@@ -260,7 +260,7 @@ def quarantine_pending_entries(state, reason, *, saver=None):
 def queue_pending_paper_order(state, symbol, setup, signal_time, *,
                               strategy_epoch_id="",
                               strategy_epoch_since_utc="",
-                              config_identity=""):
+                              strategy_epoch_config_identity=""):
     """Queue a pending entry ATOMICALLY with the latch + generation state.
 
     P0-B: the latch check, the generation read, the pending creation and the
@@ -286,14 +286,14 @@ def queue_pending_paper_order(state, symbol, setup, signal_time, *,
             state, symbol, setup, signal_time,
             strategy_epoch_id=strategy_epoch_id,
             strategy_epoch_since_utc=strategy_epoch_since_utc,
-            config_identity=config_identity,
+            strategy_epoch_config_identity=strategy_epoch_config_identity,
         )
 
 
 def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
                                       strategy_epoch_id="",
                                       strategy_epoch_since_utc="",
-                                      config_identity=""):
+                                      strategy_epoch_config_identity=""):
     # Never schedule a future entry while the safety latch is engaged.
     # Scheduling is a risk-increasing act even though no order reaches the
     # broker yet, because the intent persists across restarts. Re-read from
@@ -334,7 +334,7 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
     # old one. Epoch membership is fixed by the plan, never inferred later.
     epoch_id = str(strategy_epoch_id or "")
     epoch_since = str(strategy_epoch_since_utc or "")
-    epoch_config_identity = str(config_identity or "")
+    epoch_config_identity = str(strategy_epoch_config_identity or "")
     state["pending_orders"][symbol] = {
         "direction": setup["direction"],
         "signal_date": signal_time,
@@ -354,7 +354,7 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
         # conflated.
         "strategy_epoch_id": epoch_id,
         "strategy_epoch_since_utc": epoch_since,
-        "config_identity": epoch_config_identity,
+        "strategy_epoch_config_identity": epoch_config_identity,
         "strategy_epoch_queued_at_utc": datetime.datetime.now(
             datetime.timezone.utc).isoformat(timespec="seconds"),
     }
@@ -390,6 +390,10 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
         # From the FROZEN snapshot above, never re-read from current config, so
         # PENDING_QUEUED and the eventual ORDER_SUBMITTED always agree.
         strategy_epoch_id=epoch_id,
+        # Persisted here as well as in the pending record: the pending is
+        # DELETED when the order fills, so without this row the frozen identity
+        # would become unrecoverable the moment a trade succeeds.
+        strategy_epoch_config_identity=epoch_config_identity,
         **_metadata_journal_kwargs(metadata),
     )
     return True

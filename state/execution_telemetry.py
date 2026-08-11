@@ -759,6 +759,7 @@ def build_entry_record(*, client_order_id, entry_order_id, symbol, side, qty,
                        atr_regime=None, data_source=None, data_freshness=None,
                        session_bucket=None, strategy_epoch=None,
                        strategy_epoch_since=None,
+                       strategy_epoch_config_identity=None,
                        tp_order_id=None, sl_order_id=None):
     record = _base(EVENT_ENTRY, entry_event_id(client_order_id, entry_order_id))
     record.update({
@@ -789,6 +790,11 @@ def build_entry_record(*, client_order_id, entry_order_id, symbol, side, qty,
         "strategy_epoch": strategy_epoch,
         "strategy_epoch_id": strategy_epoch,
         "strategy_epoch_since_utc": strategy_epoch_since,
+        # Config identity FROZEN at queue time, supplied by the caller from the
+        # pending record. Never computed here. It participates in _canonical(),
+        # so re-emitting the same event_id with a different identity is a
+        # genuine CONFLICT rather than an idempotent duplicate.
+        "strategy_epoch_config_identity": strategy_epoch_config_identity,
         "price_basis": PRICE_BASIS,
         "approximation": True,
     })

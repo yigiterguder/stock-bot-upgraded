@@ -51,6 +51,14 @@ _EXECUTION_JOURNAL_FIELDS = [
     # blank and stay blank: history is never rewritten, and a blank epoch can
     # never match the current epoch (fail closed).
     "strategy_epoch_id",
+    # Identity of the epoch-defining config subset, FROZEN when the entry was
+    # queued. Appended LAST so an existing journal migrates by blank-padding.
+    # Written on PENDING_QUEUED and carried verbatim onto ORDER_SUBMITTED, so a
+    # filled trade can still prove which configuration planned it after the
+    # pending record has been consumed and the live config has moved on.
+    # Descriptive evidence only - nothing gates on it. Pre-fix rows migrate as
+    # blank and STAY blank: an unprovable identity is never reconstructed.
+    "strategy_epoch_config_identity",
 ]
 
 

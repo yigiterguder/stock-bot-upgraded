@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import conftest                                     # noqa: E402
 from state import execution_telemetry as tel        # noqa: E402
 
 try:
@@ -786,13 +787,34 @@ def test_lock_file_is_not_authoritative_state(tmp_path):
 # =========================================================================
 # 9. production artifact must never be touched by tests
 # =========================================================================
-def test_tests_never_create_the_production_telemetry_file():
+def test_tests_never_modify_the_production_telemetry_file(
+        production_telemetry_baseline):
+    """Production telemetry must be byte-identical to its session-start state.
+
+    This used to assert the file was ABSENT. That was only ever true before any
+    real entry existed; the first authorized paper entry legitimately created
+    it, and an absence assertion would then demand deleting genuine trading
+    evidence to go green.
+
+    The state-relative form is strictly stronger. Absent-then-present is still
+    a failure (creation), and it additionally catches truncation, appending,
+    in-place rewriting and deletion of a file that legitimately exists.
+    """
     production = tel.telemetry_path()
     assert_true(Path(production).name == "execution_telemetry_stock_1h_v1.jsonl",
                 "unexpected production path: %r" % production)
-    assert_true(not os.path.isfile(production),
-                "the production telemetry artifact must not be created by tests: %r"
-                % production)
+
+    baseline_path, baseline = production_telemetry_baseline
+    assert_true(os.path.abspath(baseline_path) == os.path.abspath(production),
+                "baseline path %r does not match the module path %r"
+                % (baseline_path, production))
+
+    current = conftest.fingerprint(production)
+    assert_true(current == baseline,
+                "tests changed the production telemetry artifact: "
+                "session start %r -> now %r" % (baseline, current))
+    # A lock is transient by construction; one left behind means an aborted
+    # write, and would block the next real run.
     assert_true(not os.path.isfile(production + tel.LOCK_SUFFIX),
                 "no production lock file may be left behind")
 

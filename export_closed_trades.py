@@ -68,6 +68,12 @@ FIELDS = [
     # Historical rows migrate as blank and stay blank: a blank epoch can never
     # match the current epoch, so pre-epoch trades are excluded fail-closed.
     "strategy_epoch_id",
+    # Config identity frozen when the entry was QUEUED, carried here from the
+    # ORDER_SUBMITTED journal row via the same client_order_id join. It is
+    # never derived from the current strategy_config.json: a trade whose entry
+    # row predates this column exports blank and stays blank, because an
+    # identity that cannot be proven must not be claimed.
+    "strategy_epoch_config_identity",
 ]
 
 # Stage 4A metadata columns carried verbatim from the ORDER_SUBMITTED journal
@@ -77,6 +83,7 @@ _SETUP_METADATA_FIELDS = [
     "rsi_state", "atr_regime", "session_bucket", "data_source",
     "signal_bar_time", "signal_bar_close_time",
     "strategy_epoch_id",
+    "strategy_epoch_config_identity",
 ]
 
 # Mirrors stock_bot_1h.STOP_LOSS_ATR_MULT. Used only to back-derive

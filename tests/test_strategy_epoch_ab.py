@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import conftest                                      # noqa: E402
 from analysis import strategy_epoch as se            # noqa: E402
 from state import execution_telemetry as tel         # noqa: E402
 
@@ -402,8 +403,21 @@ def test_no_live_gate_was_weakened():
 # =========================================================================
 # 30. production telemetry stays absent
 # =========================================================================
-def test_production_telemetry_file_is_not_created_by_these_tests():
+def test_production_telemetry_file_is_not_modified_by_these_tests(
+        production_telemetry_baseline):
+    """Byte-identical to session start.
+
+    Previously asserted absence, which stopped being a valid expectation once a
+    real authorized entry created the file. Creation is still caught, because a
+    session-start fingerprint of "missing" differs from any present file.
+    """
     production = tel.telemetry_path()
-    assert_true(not os.path.isfile(production),
-                "tests must never create the production telemetry log: %r"
-                % production)
+    baseline_path, baseline = production_telemetry_baseline
+    assert_true(os.path.abspath(baseline_path) == os.path.abspath(production),
+                "baseline path %r does not match %r" % (baseline_path, production))
+    current = conftest.fingerprint(production)
+    assert_true(current == baseline,
+                "these tests changed the production telemetry log: "
+                "session start %r -> now %r" % (baseline, current))
+    assert_true(not os.path.isfile(production + tel.LOCK_SUFFIX),
+                "no production telemetry lock may be left behind")

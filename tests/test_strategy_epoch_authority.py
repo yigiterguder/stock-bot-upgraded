@@ -615,13 +615,13 @@ def test_queue_freezes_the_supplied_strategy_snapshot(monkeypatch, tmp_path):
     ok, state = _queue(monkeypatch, tmp_path,
                        strategy_epoch_id=EPOCH_ID,
                        strategy_epoch_since_utc=SINCE.isoformat(),
-                       config_identity="abc123")
+                       strategy_epoch_config_identity="abc123")
     assert_true(ok is True, "the entry must queue")
     pending = state["pending_orders"]["NVDA"]
     assert_true(pending["strategy_epoch_id"] == EPOCH_ID, repr(pending))
     assert_true(pending["strategy_epoch_since_utc"] == SINCE.isoformat(),
                 repr(pending))
-    assert_true(pending["config_identity"] == "abc123", repr(pending))
+    assert_true(pending["strategy_epoch_config_identity"] == "abc123", repr(pending))
     assert_true(pending["setup_rank"] == "B", repr(pending))
 
 
@@ -629,7 +629,7 @@ def test_activation_and_queue_timestamps_are_distinct_fields(monkeypatch, tmp_pa
     _, state = _queue(monkeypatch, tmp_path,
                       strategy_epoch_id=EPOCH_ID,
                       strategy_epoch_since_utc=SINCE.isoformat(),
-                      config_identity="abc123")
+                      strategy_epoch_config_identity="abc123")
     pending = state["pending_orders"]["NVDA"]
     assert_true(pending["strategy_epoch_since_utc"] == SINCE.isoformat(),
                 "since_utc must be the EPOCH ACTIVATION time")
@@ -646,7 +646,7 @@ def test_queue_without_a_snapshot_stores_blanks_not_current_config(monkeypatch, 
     pending = state["pending_orders"]["NVDA"]
     assert_true(pending["strategy_epoch_id"] == "", repr(pending))
     assert_true(pending["strategy_epoch_since_utc"] == "", repr(pending))
-    assert_true(pending["config_identity"] == "", repr(pending))
+    assert_true(pending["strategy_epoch_config_identity"] == "", repr(pending))
     assert_true(pending["strategy_epoch_id"] != bot_config.STRATEGY_EPOCH_ID,
                 "paper_state must NOT fall back to the live config epoch")
 
@@ -673,7 +673,7 @@ def test_paper_state_does_not_import_the_config_seam():
 
 def test_pending_queued_journal_carries_the_frozen_epoch(monkeypatch, tmp_path):
     _queue(monkeypatch, tmp_path, strategy_epoch_id=EPOCH_ID,
-           strategy_epoch_since_utc=SINCE.isoformat(), config_identity="abc123")
+           strategy_epoch_since_utc=SINCE.isoformat(), strategy_epoch_config_identity="abc123")
     rows = list(csv.DictReader(open(tmp_path / "journal.csv", encoding="utf-8")))
     queued = [r for r in rows if r["event_type"] == "PENDING_QUEUED"]
     assert_true(len(queued) == 1, f"expected one PENDING_QUEUED row: {rows}")
@@ -757,7 +757,7 @@ def test_queue_call_site_passes_the_snapshot():
     source = (ROOT / "stock_bot_1h.py").read_text(encoding="utf-8")
     assert_true("strategy_epoch_id=STRATEGY_EPOCH_ID" in source,
                 "the bot must supply the epoch at queue time")
-    assert_true("config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY" in source,
+    assert_true("strategy_epoch_config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY" in source,
                 "the bot must supply the config identity at queue time")
 
 
@@ -774,7 +774,7 @@ def test_identity_chain_is_stable_across_a_config_change(monkeypatch, tmp_path):
     from state import execution_telemetry as tel
 
     _queue(monkeypatch, tmp_path, strategy_epoch_id=EPOCH_ID,
-           strategy_epoch_since_utc=SINCE.isoformat(), config_identity="abc123")
+           strategy_epoch_since_utc=SINCE.isoformat(), strategy_epoch_config_identity="abc123")
     journal_path = tmp_path / "journal.csv"
     rows = list(csv.DictReader(open(journal_path, encoding="utf-8")))
     pending_queued_epoch = [r for r in rows
@@ -787,7 +787,7 @@ def test_identity_chain_is_stable_across_a_config_change(monkeypatch, tmp_path):
     # ---- the fill path reads ONLY the frozen pending record ----
     pending = {"strategy_epoch_id": EPOCH_ID,
                "strategy_epoch_since_utc": SINCE.isoformat(),
-               "config_identity": "abc123", "setup_rank": "B"}
+               "strategy_epoch_config_identity": "abc123", "setup_rank": "B"}
     frozen = str(pending.get("strategy_epoch_id") or "")
 
     journal_mod.append_execution_journal(
