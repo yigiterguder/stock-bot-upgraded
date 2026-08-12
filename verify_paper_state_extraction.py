@@ -147,7 +147,10 @@ try:
                               "entry_generation"}
     _EPOCH_PENDING_KEYS = {"strategy_epoch_id", "strategy_epoch_since_utc",
                            "strategy_epoch_config_identity",
-                           "strategy_epoch_queued_at_utc"}
+                           "strategy_epoch_queued_at_utc",
+                           # Same-session ownership: the close instant of the
+                           # regular session that owns this pending.
+                           "pending_session_close_utc"}
     _missing = _BASELINE_PENDING_KEYS - set(pend.keys())
     _unexpected = set(pend.keys()) - _BASELINE_PENDING_KEYS - _EPOCH_PENDING_KEYS
     record("6a. pending_orders schema grew append-only (no key dropped/renamed)",

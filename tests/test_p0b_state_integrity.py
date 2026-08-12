@@ -54,6 +54,10 @@ _TEST_SIGNAL_TIME = (
 
 _TEST_CANDLE_TIME = _TEST_NOW_UTC.isoformat()
 
+# Owning trading session for these fixtures. An arbitrary instant.
+_TEST_SESSION_CLOSE = __import__("datetime").datetime(
+    2026, 6, 6, 20, 0, tzinfo=__import__("datetime").timezone.utc)
+
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -263,6 +267,10 @@ def _drive_entry(monkeypatch, state, *, post_position, post_orders=(),
     patches = {
         "live_entries_allowed": lambda *a, **k: (True, []),
         "is_us_market_open_now": lambda *a, **k: (True, "open"),
+        # Pendings are same-session only. These tests target the generation
+        # barrier and post-fill transitions, so the session is faked as
+        # unchanged and the pending is stamped to match below.
+        "current_market_session": lambda: (_TEST_SESSION_CLOSE, True, "faked session"),
         "has_open_position": lambda s: False, "has_open_order": lambda s: False,
         "get_alpaca_account_snapshot": lambda: {
             "equity": 100000.0, "buying_power": 100000.0, "cash": 100000.0},
@@ -297,6 +305,11 @@ def _drive_entry(monkeypatch, state, *, post_position, post_orders=(),
     }
     for name, value in patches.items():
         monkeypatch.setattr(bot, name, value)
+    # Stamp the owning session on any pending built before this field existed,
+    # so these tests reach the behaviour they actually assert.
+    _p = state.get("pending_orders", {}).get("AAPL")
+    if _p is not None and not _p.get("pending_session_close_utc"):
+        _p["pending_session_close_utc"] = _TEST_SESSION_CLOSE.isoformat()
     return entry_flow.fill_pending_paper_order(state, "AAPL", candle)
 
 

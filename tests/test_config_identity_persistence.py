@@ -407,8 +407,17 @@ def test_identity_is_absent_from_every_decision_path():
 
 def test_journal_schema_growth_is_purely_additive():
     fields = list(journal_mod._EXECUTION_JOURNAL_FIELDS)
-    assert_true(fields[-1] == FIELD, f"must be appended LAST: {fields[-3:]}")
+    # "LAST" was true when this column was added; the schema has since grown
+    # again. The durable invariant is append-only: present exactly once, with
+    # nothing inserted before it.
+    assert_true(FIELD in fields, f"must be present: {fields[-4:]}")
+    assert_true(fields.count(FIELD) == 1, "exactly one such column")
+    assert_true(fields[fields.index(FIELD) + 1:] == ["pending_session_close_utc"],
+                f"unexpected columns after {FIELD}: {fields[fields.index(FIELD) + 1:]}")
     assert_true(len(fields) == len(set(fields)), "no duplicate column")
-    # Nothing before the new column moved.
-    assert_true(fields[-2] == "strategy_epoch_id",
-                f"the preceding column must be unchanged: {fields[-3:]}")
+    # Nothing before the new column moved. Anchored relative to FIELD rather
+    # than to a fixed offset from the end, so a later additive column cannot
+    # make this assertion silently drift onto the wrong pair.
+    assert_true(fields[fields.index(FIELD) - 1] == "strategy_epoch_id",
+                f"the preceding column must be unchanged: "
+                f"{fields[fields.index(FIELD) - 1:fields.index(FIELD) + 1]}")

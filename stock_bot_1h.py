@@ -1986,6 +1986,64 @@ def is_us_market_open_now():
     except Exception as e:
         return False, f"alpaca_clock_failed {type(e).__name__}:{e}"
 
+
+def normalize_utc(value):
+    """Any datetime / ISO-8601 string -> tz-aware UTC datetime, else None. Pure.
+
+    Session identity is compared as an INSTANT, never as formatted text, so
+    "2026-08-10T20:00:00Z", "2026-08-10T20:00:00+00:00" and
+    "2026-08-10T16:00:00-04:00" all denote the same session. A naive value is
+    assumed UTC, matching every other timestamp in this project.
+    """
+    if isinstance(value, datetime.datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.datetime.fromisoformat(
+                value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def current_market_session():
+    """(session_close_utc, is_open, detail) from the authoritative broker clock.
+
+    ``session_close_utc`` is ``clock.next_close`` normalized to UTC. It is the
+    IDENTITY of the regular trading session that currently owns execution:
+    every run inside one session observes the same close instant, and the value
+    changes exactly when the session does. It comes from Alpaca's exchange
+    calendar, so early closes, holidays, weekends and DST are resolved
+    upstream - nothing here hardcodes an exchange close time, a weekday, or a
+    session length.
+
+    FAIL CLOSED, with the asymmetry that matters: ``None`` means the session is
+    UNKNOWN, NOT that it ended. A caller must never read "unknown" as
+    "expired", because a transient broker outage would then silently destroy
+    legitimate queued intent.
+
+    ``is_open`` is reported separately and is deliberately NOT part of the
+    identity. During a mid-session trading halt the market is closed while the
+    session is unchanged, and a pending must survive that.
+    """
+    try:
+        clock = get_trading_client().get_clock()
+    except Exception as e:
+        return None, False, f"alpaca_clock_failed {type(e).__name__}:{e}"
+    try:
+        is_open = bool(clock.is_open)
+    except Exception as e:
+        return None, False, f"alpaca_clock_is_open_unreadable {type(e).__name__}:{e}"
+    raw_close = getattr(clock, "next_close", None)
+    close = normalize_utc(raw_close)
+    if close is None:
+        return None, is_open, f"alpaca_clock_next_close_unusable={raw_close!r}"
+    return close, is_open, f"session_close={close.isoformat()} is_open={is_open}"
+
 def get_daily_equity_guard(state, current_equity):
     """
     Günlük equity başlangıcını state içinde tutar.
@@ -3762,23 +3820,58 @@ def main():
                     # record. The bot owns the strategy context; paper_state
                     # only persists what it is handed. A config change while
                     # this order waits to fill can no longer re-stamp it.
-                    queue_pending_paper_order(
-                        state, symbol, setup, candle_time,
-                        strategy_epoch_id=STRATEGY_EPOCH_ID,
-                        strategy_epoch_since_utc=STRATEGY_EPOCH_SINCE_UTC,
-                        strategy_epoch_config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY,
-                    )
-                    slots_used += 1
-                    projected_notional = setup["entry"] * setup["position_size"]
-                    current_total_exposure += projected_notional
+                    #
+                    # Freeze the owning trading session too. A pending is
+                    # SAME-SESSION ONLY: it may fill on a later execution
+                    # opportunity today, never tomorrow. When the session
+                    # cannot be established the value stays blank and the fill
+                    # path expires it fail-closed rather than guessing.
+                    # A pending may be created ONLY inside an authoritatively
+                    # OPEN session, and it is stamped with THAT session.
+                    #
+                    # This single call is the authority for both facts, so
+                    # there is no window between "is it open" and "which
+                    # session is it" for the boundary to slip through. Reading
+                    # them from two separate clock calls would allow a signal
+                    # queued microseconds after the close to be stamped with
+                    # the NEXT session's close - handing an old signal a fresh
+                    # session and defeating the entire same-session rule.
+                    #
+                    # Unknown session (clock failure) also refuses to queue: a
+                    # blank stamp is never fabricated, and a pending is never
+                    # created that is guaranteed to expire.
+                    _sess_close, _sess_open, _sess_detail = current_market_session()
+                    if _sess_close is None or not _sess_open:
+                        queue_skip_reason = (
+                            f"no authoritatively open trading session "
+                            f"({_sess_detail})"
+                        )
+                        print(
+                            f"[ENTRY BLOCK] {symbol} pending NOT queued: "
+                            f"{queue_skip_reason}"
+                        )
+                    else:
+                        queue_pending_paper_order(
+                            state, symbol, setup, candle_time,
+                            strategy_epoch_id=STRATEGY_EPOCH_ID,
+                            strategy_epoch_since_utc=STRATEGY_EPOCH_SINCE_UTC,
+                            strategy_epoch_config_identity=STRATEGY_EPOCH_CONFIG_IDENTITY,
+                            pending_session_close_utc=_sess_close.isoformat(),
+                        )
+                        slots_used += 1
+                        projected_notional = setup["entry"] * setup["position_size"]
+                        current_total_exposure += projected_notional
 
-                    print(
-                        f"[PAPER PENDING] {symbol} {setup['direction']} "
-                        f"signal_time={candle_time} atr={setup['atr']:.4f} "
-                        f"projected_notional={projected_notional:.2f} "
-                        f"(submits on next valid market-open 1h candle)"
-                        f"[slots {slots_used}/{MAX_OPEN_PLUS_PENDING}]"
-                    )
+                        print(
+                            f"[PAPER PENDING] {symbol} {setup['direction']} "
+                            f"signal_time={candle_time} atr={setup['atr']:.4f} "
+                            f"projected_notional={projected_notional:.2f} "
+                            f"session_close={_sess_close.isoformat()} "
+                            f"(eligible for submission on a later valid 1h "
+                            f"execution opportunity in the current regular "
+                            f"session; expires at session end)"
+                            f"[slots {slots_used}/{MAX_OPEN_PLUS_PENDING}]"
+                        )
 
         if setup is not None and queue_skip_reason is not None and not order_submitted_this_run:
             print(f"[PAPER SKIP] {symbol} {setup['direction']} signal not queued ({queue_skip_reason})")
@@ -3793,7 +3886,9 @@ def main():
             po = state["pending_orders"][symbol]
             print(
                 f"[RESULT {symbol}] NO NEW TRADE — paper order queued "
-                f"({po['direction']}, signal_time={po['signal_date']}, submits next valid market-open 1h candle)"
+                f"({po['direction']}, signal_time={po['signal_date']}, "
+                f"eligible on a later valid 1h execution opportunity in the "
+                f"current regular session; expires at session end)"
             )
         elif setup is not None:
             reason = queue_skip_reason or "unknown"

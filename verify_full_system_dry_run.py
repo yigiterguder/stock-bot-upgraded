@@ -154,7 +154,11 @@ A_PENDING = {"direction": "BUY", "signal_date": _iso(now - datetime.timedelta(ho
              "atr_at_signal": 1.0, "modeled_entry": 100.0, "setup_rank": "A",
              # P0 Phase 1: durable generation stamp; unstamped pendings
              # are correctly rejected as stale by the entry barrier.
-             "entry_generation": _entry_barrier.require_generation()}
+             "entry_generation": _entry_barrier.require_generation(),
+             # Pendings are same-session only. This verifier exercises the
+             # entry pipeline, so it stamps the session the faked clock
+             # reports and lets the session gate pass through unchanged.
+             "pending_session_close_utc": _iso(now + datetime.timedelta(hours=2))}
 CANDLE = {"date": _iso(now), "open": 100.0}
 
 
@@ -188,6 +192,8 @@ def fake_submit(**kw):
 COMMON = dict(
     live_entries_allowed=lambda *a, **k: (True, []),
     is_us_market_open_now=lambda *a, **k: (True, "open"),
+    current_market_session=lambda: (
+        now + datetime.timedelta(hours=2), True, "faked session"),
     has_open_position=lambda s: False,
     has_open_order=lambda s: False,
     get_alpaca_account_snapshot=lambda: {"equity": 100000.0, "buying_power": 100000.0, "cash": 100000.0},

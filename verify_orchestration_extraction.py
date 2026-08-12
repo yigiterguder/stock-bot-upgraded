@@ -118,6 +118,9 @@ A_PENDING = {
     # P0 Phase 1: pending entries must carry the durable generation
     # stamp; an unstamped one is correctly rejected as stale.
     "entry_generation": _entry_barrier.require_generation(),
+    # Pendings are same-session only. This verifier exercises the entry
+    # pipeline, so it stamps the session the faked clock reports.
+    "pending_session_close_utc": _iso(now + datetime.timedelta(hours=2)),
 }
 CANDLE = {"date": _iso(now), "open": 100.0}
 
@@ -170,6 +173,8 @@ try:
     common = dict(
         live_entries_allowed=lambda *a, **k: (True, []),
         is_us_market_open_now=lambda *a, **k: (True, "open"),
+        current_market_session=lambda: (
+            now + datetime.timedelta(hours=2), True, "faked session"),
         has_open_position=lambda s: False,
         has_open_order=lambda s: False,
         get_alpaca_account_snapshot=lambda: {"equity": 100000.0, "buying_power": 100000.0, "cash": 100000.0},

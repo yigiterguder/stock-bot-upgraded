@@ -47,6 +47,9 @@ _TEST_SIGNAL_TIME = (
 ).isoformat()
 
 _TEST_CANDLE_TIME = _TEST_NOW_UTC.isoformat()
+# Owning trading session for the fixtures below. An arbitrary instant: no test
+# here asserts a real exchange close.
+_TEST_SESSION_CLOSE = _TEST_NOW_UTC + datetime.timedelta(hours=2)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -229,6 +232,10 @@ def runtime_state(symbols=("AAPL",)):
             "direction": "BUY", "signal_date": "t0", "atr_at_signal": 1.0,
             "modeled_entry": 100.0, "setup_rank": "A", "metadata": {},
             "entry_generation": gen,
+            # Pendings are same-session only. These tests exercise the
+            # POST-fill protection logic, so they stamp the session the faked
+            # clock reports and let the session gate pass through unchanged.
+            "pending_session_close_utc": _TEST_SESSION_CLOSE.isoformat(),
         }
     return st
 
@@ -442,6 +449,7 @@ def _drive_entry(tmp_path, monkeypatch, *, post_position, post_orders=(),
     patches = {
         "live_entries_allowed": lambda *a, **k: (True, []),
         "is_us_market_open_now": lambda *a, **k: (True, "open"),
+        "current_market_session": lambda: (_TEST_SESSION_CLOSE, True, "faked session"),
         "has_open_position": lambda s: False,
         "has_open_order": lambda s: False,
         "get_alpaca_account_snapshot": lambda: {

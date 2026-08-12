@@ -260,7 +260,8 @@ def quarantine_pending_entries(state, reason, *, saver=None):
 def queue_pending_paper_order(state, symbol, setup, signal_time, *,
                               strategy_epoch_id="",
                               strategy_epoch_since_utc="",
-                              strategy_epoch_config_identity=""):
+                              strategy_epoch_config_identity="",
+                              pending_session_close_utc=""):
     """Queue a pending entry ATOMICALLY with the latch + generation state.
 
     P0-B: the latch check, the generation read, the pending creation and the
@@ -287,13 +288,15 @@ def queue_pending_paper_order(state, symbol, setup, signal_time, *,
             strategy_epoch_id=strategy_epoch_id,
             strategy_epoch_since_utc=strategy_epoch_since_utc,
             strategy_epoch_config_identity=strategy_epoch_config_identity,
+            pending_session_close_utc=pending_session_close_utc,
         )
 
 
 def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
                                       strategy_epoch_id="",
                                       strategy_epoch_since_utc="",
-                                      strategy_epoch_config_identity=""):
+                                      strategy_epoch_config_identity="",
+                                      pending_session_close_utc=""):
     # Never schedule a future entry while the safety latch is engaged.
     # Scheduling is a risk-increasing act even though no order reaches the
     # broker yet, because the intent persists across restarts. Re-read from
@@ -357,6 +360,16 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
         "strategy_epoch_config_identity": epoch_config_identity,
         "strategy_epoch_queued_at_utc": datetime.datetime.now(
             datetime.timezone.utc).isoformat(timespec="seconds"),
+        # ---- same-session ownership --------------------------------------
+        # Close instant of the regular trading session that owns this pending,
+        # supplied by the caller from the authoritative broker calendar. A
+        # pending may only ever fill inside THIS session; once the session
+        # changes the intent is stale and is expired rather than carried
+        # forward. Blank when the caller could not establish it, which the
+        # fill path treats as unprovable ownership and expires fail-closed -
+        # it is never back-filled from whatever session happens to be current
+        # later.
+        "pending_session_close_utc": str(pending_session_close_utc or ""),
     }
 
     # Durably persist BEFORE releasing the lock. A pending entry that exists
@@ -394,6 +407,9 @@ def _queue_pending_paper_order_locked(state, symbol, setup, signal_time, *,
         # DELETED when the order fills, so without this row the frozen identity
         # would become unrecoverable the moment a trade succeeds.
         strategy_epoch_config_identity=epoch_config_identity,
+        # Same reasoning for the owning session: the pending record is the only
+        # other place it lives, and that record is deleted at fill or expiry.
+        pending_session_close_utc=str(pending_session_close_utc or ""),
         **_metadata_journal_kwargs(metadata),
     )
     return True

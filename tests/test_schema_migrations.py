@@ -48,7 +48,17 @@ def assert_true(condition, message):
 JOURNAL_FIELDS = list(journal_mod._EXECUTION_JOURNAL_FIELDS)
 CLOSED_FIELDS = list(exporter.FIELDS)
 NEW_COLUMN = "strategy_epoch_config_identity"
+# The journal schema keeps growing append-only, so "my column is LAST" is a
+# moment in time, not an invariant. Each migration fixture therefore builds its
+# "old" header by DROPPING the columns added after that point, and asserts
+# append-only growth rather than a fixed final position.
+JOURNAL_TRAILING_AFTER_NEW_COLUMN = ["pending_session_close_utc"]
+# The migration MECHANISM is exercised generically against "one column behind
+# the live schema", whatever that newest column happens to be, so adding a
+# column never requires editing these fixtures again.
+JOURNAL_NEWEST = JOURNAL_FIELDS[-1]
 JOURNAL_OLD_WIDTH = len(JOURNAL_FIELDS) - 1
+CLOSED_NEWEST = CLOSED_FIELDS[-1]
 CLOSED_OLD_WIDTH = len(CLOSED_FIELDS) - 1
 
 
@@ -69,9 +79,15 @@ def _write(path, header, rows):
 # shared schema facts
 # =========================================================================
 def test_journal_schema_grew_by_one_trailing_column():
-    assert_true(len(JOURNAL_FIELDS) == JOURNAL_OLD_WIDTH + 1, "width mismatch")
-    assert_true(JOURNAL_FIELDS[-1] == NEW_COLUMN,
-                f"{NEW_COLUMN} must be LAST: {JOURNAL_FIELDS[-3:]}")
+    assert_true(NEW_COLUMN in JOURNAL_FIELDS,
+                f"{NEW_COLUMN} must be present: {JOURNAL_FIELDS[-4:]}")
+    assert_true(JOURNAL_FIELDS.count(NEW_COLUMN) == 1, "exactly once")
+    # Everything after it must be a known later addition - nothing may have
+    # been inserted BEFORE it, which would break the append-only contract.
+    assert_true(JOURNAL_FIELDS[JOURNAL_FIELDS.index(NEW_COLUMN) + 1:]
+                == JOURNAL_TRAILING_AFTER_NEW_COLUMN,
+                f"unexpected columns after {NEW_COLUMN}: "
+                f"{JOURNAL_FIELDS[JOURNAL_FIELDS.index(NEW_COLUMN) + 1:]}")
 
 
 def test_closed_trades_schema_grew_by_one_trailing_column():
@@ -85,7 +101,7 @@ def test_closed_trades_schema_grew_by_one_trailing_column():
 # =========================================================================
 def _journal_fixture(tmp_path, n_rows=3):
     """A one-column-behind journal with distinct values in every column."""
-    old = JOURNAL_FIELDS[:-1]
+    old = JOURNAL_FIELDS[:JOURNAL_OLD_WIDTH]
     assert_true(len(old) == JOURNAL_OLD_WIDTH, f"fixture width {len(old)}")
     rows = [[f"r{i}c{j}" for j in range(len(old))] for i in range(n_rows)]
     path = tmp_path / "execution_journal_test.csv"
@@ -115,8 +131,8 @@ def test_journal_migration_leaves_historical_epoch_blank(tmp_path):
     path, _, _ = _journal_fixture(tmp_path)
     journal_mod._migrate_execution_journal_if_needed(str(path), JOURNAL_FIELDS)
     rows = list(csv.DictReader(open(path, newline="", encoding="utf-8")))
-    assert_true(all(r[NEW_COLUMN] == "" for r in rows),
-                "no historical journal row may claim an epoch")
+    assert_true(all(r[JOURNAL_NEWEST] == "" for r in rows),
+                "no historical journal row may claim the new column")
 
 
 def test_journal_new_row_aligns_after_migration(tmp_path, monkeypatch):
@@ -127,7 +143,8 @@ def test_journal_new_row_aligns_after_migration(tmp_path, monkeypatch):
     journal_mod.append_execution_journal(
         "ORDER_SUBMITTED", "NVDA", direction="BUY", status="submitted",
         client_order_id="coid-new", strategy_epoch_id="A_PLUS_B_PAPER_V1",
-        strategy_epoch_config_identity="deadbeef")
+        strategy_epoch_config_identity="deadbeef",
+        **{JOURNAL_NEWEST: "newest-value"})
 
     rows = list(csv.DictReader(open(path, newline="", encoding="utf-8")))
     assert_true(len(rows) == len(old_rows) + 1, f"expected one new row: {len(rows)}")
@@ -135,11 +152,13 @@ def test_journal_new_row_aligns_after_migration(tmp_path, monkeypatch):
     assert_true(new["event_type"] == "ORDER_SUBMITTED", repr(new["event_type"]))
     assert_true(new["symbol"] == "NVDA", repr(new["symbol"]))
     assert_true(new["client_order_id"] == "coid-new", repr(new["client_order_id"]))
-    assert_true(new[NEW_COLUMN] == "deadbeef",
-                f"the new column must align: {new[NEW_COLUMN]!r}")
-    assert_true(new["strategy_epoch_id"] == "A_PLUS_B_PAPER_V1",
+    assert_true(new[JOURNAL_NEWEST] == "newest-value",
+                f"the newest column must align: {new[JOURNAL_NEWEST]!r}")
+    assert_true(new["strategy_epoch_config_identity"] == "deadbeef",
                 "the preceding column must not shift")
-    assert_true(all(r[NEW_COLUMN] == "" for r in rows[:-1]),
+    assert_true(new["strategy_epoch_id"] == "A_PLUS_B_PAPER_V1",
+                "earlier columns must not shift either")
+    assert_true(all(r[JOURNAL_NEWEST] == "" for r in rows[:-1]),
                 "the migration must not back-fill historical rows")
 
 
@@ -330,7 +349,12 @@ def test_closed_trades_migration_no_op_on_missing_and_empty_files(tmp_path):
 # counted: a numeric width check would silently tolerate the wrong column
 # going missing, and would have to be re-tuned on every addition.
 PENDING_ADDITIVE_SUFFIX = {
-    "execution_journal_stock_1h_v1.csv": ["strategy_epoch_config_identity"],
+    # Fully migrated: an authorized paper run appended to the journal on
+    # 2026-08-11, which triggered the natural 40 -> 42 blank-pad migration.
+    # Nothing is pending, so the header must now equal the schema exactly.
+    "execution_journal_stock_1h_v1.csv": [],
+    # Still behind: the exporter has not run since these two were added, and
+    # this stage is not authorized to run it.
     "closed_trades.csv": ["strategy_epoch_id", "strategy_epoch_config_identity"],
 }
 

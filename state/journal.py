@@ -59,6 +59,15 @@ _EXECUTION_JOURNAL_FIELDS = [
     # Descriptive evidence only - nothing gates on it. Pre-fix rows migrate as
     # blank and STAY blank: an unprovable identity is never reconstructed.
     "strategy_epoch_config_identity",
+    # ---- same-session ownership (forensic) ----
+    # Close instant of the regular trading session that owned a pending order,
+    # frozen at queue time. Appended LAST so an existing journal migrates by
+    # blank-padding. Carried on PENDING_QUEUED, on the ORDER_SUBMITTED that
+    # consumes the pending, and on every terminal pending expiry, so the whole
+    # lifecycle stays provable AFTER the pending record itself is deleted -
+    # which is the only place the value otherwise lived. Pre-existing rows
+    # migrate blank and stay blank; the value is never reconstructed later.
+    "pending_session_close_utc",
 ]
 
 

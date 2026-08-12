@@ -58,6 +58,8 @@ def fill_pending_paper_order(state, symbol, candle):
     state_is_trusted = _b.state_is_trusted
     live_entries_allowed = _b.live_entries_allowed
     is_us_market_open_now = _b.is_us_market_open_now
+    current_market_session = _b.current_market_session
+    normalize_utc = _b.normalize_utc
     has_open_position = _b.has_open_position
     has_open_order = _b.has_open_order
     get_execution_buffer = _b.get_execution_buffer
@@ -134,6 +136,9 @@ def fill_pending_paper_order(state, symbol, candle):
         pending.get("strategy_epoch_config_identity")
         or pending.get("config_identity")
         or "")
+    # Owning trading session, frozen at queue time. Same rule: blank stays
+    # blank and is never reconstructed from whatever session is current now.
+    PENDING_SESSION_CLOSE = str(pending.get("pending_session_close_utc") or "")
     if not PENDING_STRATEGY_EPOCH_ID:
         print(
             f"[EPOCH WARN] {symbol} pending has no stamped strategy epoch "
@@ -192,6 +197,122 @@ def fill_pending_paper_order(state, symbol, candle):
         )
         return {"status": "stale_generation_block"}
 
+    # ---- Same-session ownership (authoritative broker calendar) ----------
+    # A pending is SAME-SESSION ONLY: it may fill on a later execution
+    # opportunity in the session that queued it, never in a later one. Placed
+    # here - AFTER the structural barriers (untrusted state, B-tier
+    # eligibility, generation) and BEFORE the wall-clock age gate - for one
+    # specific reason: an UNKNOWN session must stop evaluation outright. If it
+    # merely fell through, a transient broker-clock outage would let the
+    # wall-clock age gate delete the pending, destroying legitimate intent by
+    # the back door. The structural barriers stay first because a stale or
+    # quarantined generation is a stronger disqualification than session age.
+    _frozen_session = normalize_utc(pending.get("pending_session_close_utc"))
+    _current_session, _session_is_open, _session_detail = current_market_session()
+
+    if _current_session is None:
+        # UNKNOWN, which is NOT "ended". Retain the pending, submit nothing,
+        # and stop here so no later gate can act on an unproven session.
+        print(
+            f"[PENDING BLOCK] {symbol} trading session identity unknown; "
+            f"pending RETAINED and no order submitted ({_session_detail})"
+        )
+        append_execution_journal(
+            "PENDING_BLOCKED_SESSION_UNKNOWN", symbol,
+            direction=pending.get("direction", ""),
+            status="blocked_session_unknown",
+            setup_rank=pending.get("setup_rank", ""),
+            signal_bar_time=pending.get("signal_date", ""),
+            pending_session_close_utc=str(
+                pending.get("pending_session_close_utc") or ""),
+            reason="session_identity_unknown", reason_detail=_session_detail,
+        )
+        return {"status": "session_unknown_block", "reason": _session_detail}
+
+    def _expire_pending(event, status, reason, reason_detail, result_status):
+        """Terminal pending expiry: mutate -> persist -> journal, in that order.
+
+        A terminal row must never claim an expiry the persisted state does not
+        reflect. If the save fails the in-memory removal is rolled back and a
+        distinct PENDING_EXPIRE_PERSIST_FAILED row is written instead, so the
+        next run re-evaluates a pending that genuinely still exists rather than
+        acting on a phantom expiry. This mirrors the rollback convention
+        queue_pending_paper_order already uses for the inverse transition.
+
+        Journal-append failure after a durable save follows the project's
+        existing policy: append_execution_journal swallows and prints
+        [JOURNAL WARN] because logging must never break trading. The state
+        transition stands - it is already durable - and the run continues; no
+        silent recovery is invented here.
+        """
+        removed = state["pending_orders"].pop(symbol)
+        frozen_session_text = str(removed.get("pending_session_close_utc") or "")
+        if not _paper_state.save_paper_trade_state(state):
+            state["pending_orders"][symbol] = removed        # roll back
+            print(
+                f"[PENDING EXPIRE BLOCKED] {symbol} {reason}: the paper state "
+                f"could not be persisted; the pending is RETAINED and no "
+                f"expiry is claimed"
+            )
+            append_execution_journal(
+                "PENDING_EXPIRE_PERSIST_FAILED", symbol,
+                direction=removed.get("direction", ""),
+                status="expiry_persist_failed",
+                setup_rank=removed.get("setup_rank", ""),
+                signal_bar_time=removed.get("signal_date", ""),
+                pending_session_close_utc=frozen_session_text,
+                reason="paper_state_persist_failed",
+                reason_detail=f"attempted={reason}",
+            )
+            return {"status": "expiry_persist_failed", "attempted": reason}
+
+        append_execution_journal(
+            event, symbol,
+            direction=removed.get("direction", ""),
+            status=status,
+            setup_rank=removed.get("setup_rank", ""),
+            signal_bar_time=removed.get("signal_date", ""),
+            strategy_epoch_id=removed.get("strategy_epoch_id", ""),
+            strategy_epoch_config_identity=removed.get(
+                "strategy_epoch_config_identity", ""),
+            pending_session_close_utc=frozen_session_text,
+            reason=reason, reason_detail=reason_detail,
+        )
+        return {"status": result_status}
+
+    if _frozen_session is None:
+        # Legacy / unprovable ownership. Never inferred from today's session:
+        # an unprovable owner is expired, not adopted.
+        print(
+            f"[PENDING EXPIRE] {symbol} no owning session recorded "
+            f"(legacy pending); expiring rather than adopting the current "
+            f"session {_current_session.isoformat()}"
+        )
+        return _expire_pending(
+            "PENDING_EXPIRED_LEGACY_NO_SESSION", "expired_legacy_no_session",
+            "legacy_pending_no_session",
+            f"current_session={_current_session.isoformat()}",
+            "rejected_legacy_no_session")
+
+    if _frozen_session != _current_session:
+        # The owning session has been replaced. Compared as INSTANTS, so a
+        # different textual rendering of the same close is not a mismatch.
+        print(
+            f"[PENDING EXPIRE] {symbol} owning session ended: "
+            f"queued_for_session_close={_frozen_session.isoformat()} "
+            f"current_session_close={_current_session.isoformat()}"
+        )
+        return _expire_pending(
+            "PENDING_EXPIRED_SESSION_ENDED", "expired_session_ended",
+            "session_ended",
+            (f"queued_session_close={_frozen_session.isoformat()} "
+             f"current_session_close={_current_session.isoformat()}"),
+            "rejected_session_ended")
+
+    # Same session. is_open is deliberately NOT consulted here - a mid-session
+    # halt leaves the session intact, and the market-open gate further down
+    # blocks the submission while preserving the pending.
+
     candle_time = candle["date"]
     signal_time = pending["signal_date"]
 
@@ -211,12 +332,19 @@ def fill_pending_paper_order(state, symbol, candle):
         f"signal={signal_time} candle={candle_time}"
     )
     if pending_age_hours > MAX_PENDING_AGE_HOURS:
-       print(
-        f"[PENDING CANCEL] {symbol} too old: "
-        f"age={pending_age_hours:.1f}h limit={MAX_PENDING_AGE_HOURS}h"
-    )
-       del state["pending_orders"][symbol]
-       return {"status": "rejected_pending_too_old"}
+        # Intraday backstop, unchanged in threshold and in its signal-time
+        # basis. It previously deleted the pending with no durable record at
+        # all; the journal row below closes that silent-drop gap so every
+        # expiry is machine-readable.
+        print(
+            f"[PENDING CANCEL] {symbol} too old: "
+            f"age={pending_age_hours:.1f}h limit={MAX_PENDING_AGE_HOURS}h"
+        )
+        return _expire_pending(
+            "PENDING_EXPIRED_AGE", "expired_age", "pending_too_old",
+            (f"age_hours={pending_age_hours:.4f} "
+             f"limit_hours={MAX_PENDING_AGE_HOURS}"),
+            "rejected_pending_too_old")
 
     # ---- Live-readiness gate (NEW ENTRIES only) ------------------------
     # Enforce the pre-live thresholds (MIN_TRADES / MIN_EXPECTANCY_R /
@@ -878,6 +1006,9 @@ def fill_pending_paper_order(state, symbol, candle):
         # pending record, never recomputed here, so the submitted trade proves
         # which configuration planned it even after the config has moved on.
         strategy_epoch_config_identity=PENDING_CONFIG_IDENTITY,
+        # Owning session, carried so the lifecycle stays provable after the
+        # pending record is deleted below.
+        pending_session_close_utc=PENDING_SESSION_CLOSE,
         **meta_kwargs,
     )
 

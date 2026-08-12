@@ -19,7 +19,7 @@ required, no order submitted at import time).
 
 | Path | Responsibility |
 |------|----------------|
-| `stock_bot_1h.py` | 1h run loop + entrypoints; re-exports the extracted layers (~4221 lines) |
+| `stock_bot_1h.py` | 1h run loop + entrypoints; re-exports the extracted layers (~4316 lines) |
 | `stock_bot_daily.py` | daily-timeframe variant + backtest entrypoints |
 | `bot_config.py` | config single-source-of-truth (the `strategy_config.json` seam, `_cfg`) |
 | `live_gates.py` | pure, broker-free trading-mode + readiness + symbol-universe gates |
